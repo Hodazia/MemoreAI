@@ -76,16 +76,19 @@ settings = get_settings()
 def create_telegram_application():
 
     application = (
-        Application.builder()
-        .token(settings.telegram_bot_token)
-        .updater(None)
+        Application.builder() # builder pattern for object creation 
+        .token(settings.telegram_bot_token) # obtain this token from telegram bot father
+        .updater(None) #
         .build()
     )
 
+    # handlers is an object that determines whether an incoming Telegram update should be processed by a particular callback function!
+    # they are somewhat like routes in fastapi
     application.add_handler(
+        # it handles Telegram commands that starts with /
         CommandHandler(
             "start",
-            start_handler,
+            start_handler, # the python function to execute at /start
         )
     )
 
@@ -104,21 +107,27 @@ def create_telegram_application():
     )
 
     registration_handler = ConversationHandler(
+        # entry_points defines how a conversation starts
         entry_points=[
             CommandHandler(
                 "register",
                 register_start,
             )
         ],
+        # it returns the REGISTER_USERNAME state, 
 
         states={
 
             REGISTER_USERNAME: [
+                # this handler handles ordinary messages based on filters
                 MessageHandler(
+                    # whenever the user sends a normal text message that is not a command, execute message_handler
                     filters.TEXT & ~filters.COMMAND,
                     register_username,
                 )
             ],
+
+            # filters determines whether a Telegram update matches a particular condition
 
             REGISTER_PASSWORD: [
                 MessageHandler(
@@ -128,9 +137,11 @@ def create_telegram_application():
             ],
         },
 
+        # they are handlers that can interrupt or exit an ongoing conversation 
         fallbacks=[],
     )
 
+    # this handler manages multi-step interactions with a user
     login_handler = ConversationHandler(
         entry_points=[
             CommandHandler(

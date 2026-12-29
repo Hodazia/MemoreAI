@@ -21,21 +21,34 @@ logger = logging.getLogger(__name__)
 
 
 def next_daily_run(schedule_time: str, timezone_name: str):
-    tz = ZoneInfo(timezone_name)
-    hour, minute = map(int, schedule_time.split(":"))
+    '''
+    returns the next scheduled time for workflow
+    schedule_time is given in 24 hour format like 13:30
 
-    now_local = datetime.now(tz)
+    '''
+
+    '''
+    timezone_name = "Asia/Kolkata"
+    tz = ZoneInfo(timezone_name)
+    # Output: zoneinfo.ZoneInfo(key='Asia/Kolkata')
+    '''
+    tz = ZoneInfo(timezone_name)  # get the current timezone
+    hour, minute = map(int, schedule_time.split(":"))  # extract the hour and minute from the scheduled_time
+
+    now_local = datetime.now(tz)  # current time in tz timezone 
     candidate = now_local.replace(
         hour=hour,
         minute=minute,
         second=0,
         microsecond=0,
     )
+    #create a copy of datetime object representing current time
 
     if candidate <= now_local:
+        # if the current time exceeds the scheduled one then add a day to it
         candidate += timedelta(days=1)
 
-    return candidate.astimezone(timezone.utc)
+    return candidate.astimezone(timezone.utc) # convert from a specific timezone back to  UTC
 
 
 async def dispatch_due():

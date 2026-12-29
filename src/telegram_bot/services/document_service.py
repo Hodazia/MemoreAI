@@ -37,6 +37,8 @@ async def extract_text(file_path:str) -> str:
     text = "\n\n".join(
         page.page_content for page in pages
     ).strip()
+    # \n\n creates 2 newlines which visually leaves an empty line between paragrpahs , it takes text from page 1 , adds an empty line
+    # appends the text from page 2, adds an empty line and so on, and .strip removes all whitespace, tabs and other chars
 
     if not text:
         raise ValueError(

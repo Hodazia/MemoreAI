@@ -3,7 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from telegram import Update
-from telegram.ext import ContextTypes
+from telegram.ext import CallbackContext, ContextTypes
 from sqlalchemy import select
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -72,10 +72,13 @@ async def get_logged_in_user(
         return session.user_id
 
 async def start_handler(
-    update,
-    context,
+    update: Update, # it represents an incoming Telegram event
+    context: CallbackContext, # it is a CallbackContext object, it gives your handler access to useful bot-related functionality
 ):
 
+    # update contains info such as text, message_id, date, chat_id and others
+
+    # it returns the telegram.User object id
     telegram_user_id = update.effective_user.id
 
     user_id = await get_logged_in_user(
@@ -610,6 +613,7 @@ async def document_upload_handler(
                 tg_document.file_id
             )
 
+            # save the file from telegram to the temporary path
             await telegram_file.download_to_drive(
                 custom_path=str(temporary_path)
             )

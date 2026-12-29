@@ -22,9 +22,9 @@ class Message(Base):
 
     conversation_id: Mapped[int] = mapped_column(
         ForeignKey(
-            "conversations.id",
+            "conversations.id", # it is a foreign key mapped to primary key id of conversations table
             ondelete="CASCADE",
-        ),
+        ),  # if a row in the conversations table is delted, the DB will automatically delete  any rows in the table that refer to that conversation
         nullable=False,
         index=True,
     )

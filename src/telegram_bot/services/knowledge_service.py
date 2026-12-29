@@ -1,5 +1,6 @@
 '''
-knowledge service for RAG!
+knowledge service for RAG! it is a multi-tenant isolation, each user's own indexed document is stored
+via different pinceonce namespaces
 
 '''
 
@@ -25,6 +26,7 @@ async def add_user_knowledge(
     chunks = text_splitter.create_documents(
         [text]
     )
+    # it outputs a python list of langchain document objects
 
     namespace = f"user-{user_id}"
 

@@ -44,7 +44,7 @@ async def remember_handler(
         )
         return
 
-    # /remember requires text after the command.
+    # /remember requires text after the command. context.args returns a list 
     content = " ".join(context.args).strip()
 
     if not content:

@@ -5,6 +5,11 @@ from sqlalchemy.orm import Mapped, mapped_column , relationship
 
 from telegram_bot.core.database import Base
 
+'''
+it holds the conversation between a user and telegram ,
+stores one entry per user!
+
+'''
 class Conversation(Base):
 
     __tablename__ = "conversations"
