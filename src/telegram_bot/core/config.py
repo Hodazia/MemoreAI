@@ -46,6 +46,13 @@ class Settings(BaseSettings):
     pinecone_index_name: str = "telegram-ai-agent"
 
     embedding_model: str = "text-embedding-3-small"
+    oauth_encryption_key: str = ""
+
+    BACKEND_BASE_URL:str ="http://localhost:8000"
+
+    NOTION_MCP_URL:str ="https://mcp.notion.com/mcp"
+    GMAIL_MCP_URL:str ="https://gmailmcp.googleapis.com/mcp/v1self"
+    CALENDAR_MCP_URL:str ="https://calendarmcp.googleapis.com/mcp/v1self"
 
     # S3 configuration. Bucket name is non-secret; credentials come from
     # AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY or the default AWS chain

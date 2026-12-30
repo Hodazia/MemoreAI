@@ -1,22 +1,22 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import (
+    String,
     DateTime,
     ForeignKey,
-    String,
+    JSON,
+    Text,
     UniqueConstraint,
-    func,
 )
-from sqlalchemy.orm import (
-    Mapped,
-    mapped_column,
-    relationship,
-)
+from sqlalchemy.orm import Mapped, mapped_column
 
 from telegram_bot.core.database import Base
 
 
-# each user will have a separate oauth connection
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
 class OAuthConnection(Base):
 
     __tablename__ = "oauth_connections"
@@ -41,12 +41,28 @@ class OAuthConnection(Base):
     )
 
     provider: Mapped[str] = mapped_column(
-        String(50),
+        String(30),
         nullable=False,
     )
 
+    account_email: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+
+    workspace_name: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+
     encrypted_credentials: Mapped[str] = mapped_column(
-        String(4096),
+        Text,
+        nullable=False,
+    )
+
+    scopes: Mapped[list] = mapped_column(
+        JSON,
+        default=list,
         nullable=False,
     )
 
@@ -55,27 +71,21 @@ class OAuthConnection(Base):
         nullable=True,
     )
 
+    status: Mapped[str] = mapped_column(
+        String(20),
+        default="connected",
+        nullable=False,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        server_default=func.now(),
+        default=utcnow,
         nullable=False,
     )
 
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
+        default=utcnow,
+        onupdate=utcnow,
         nullable=False,
     )
-
-    user = relationship(
-        "User",
-        back_populates="oauth_connections",
-    )
-
-'''
-
-For actual deployment, encrypt credentials with AWS KMS-backed envelope encryption, or store tokens in Secrets Manager 
-and keep a secret reference in PostgreSQL. Don't use an ordinary application string field as a substitute for encryption.
-
-'''

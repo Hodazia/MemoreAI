@@ -10,6 +10,28 @@ settings = get_settings()
 
 password_hash = PasswordHash.recommended()
 
+
+from cryptography.fernet import Fernet
+
+from telegram_bot.core.config import get_settings
+
+
+settings = get_settings()
+fernet = Fernet(
+    settings.oauth_encryption_key.encode()
+)
+
+def encrypt_secret(value: str) -> str:
+    return fernet.encrypt(
+        value.encode()
+    ).decode()
+
+
+def decrypt_secret(value: str) -> str:
+    return fernet.decrypt(
+        value.encode()
+    ).decode()
+
 # hash the password
 def hash_password(password: str) -> str:
     return password_hash.hash(password)
