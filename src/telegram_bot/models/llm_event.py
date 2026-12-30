@@ -1,73 +1,58 @@
-from datetime import datetime, timezone
-from uuid import uuid4
+from datetime import datetime
 
-from sqlalchemy import Integer, String,Text, DateTime, Index, ForeignKey, JSON,Float
-from sqlalchemy.orm import Mapped, mapped_column 
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Integer,
+    Float,
+    String,
+    func,
+)
+from sqlalchemy.orm import (
+    Mapped,
+    mapped_column,
+    relationship,
+)
+
 from telegram_bot.core.database import Base
 
 
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
-'''
-this table stores individual LLM calls, tool calls and errors. A trace can have many events
-'''
 class LLMEvent(Base):
+
     __tablename__ = "llm_events"
 
-    id:Mapped[str] = mapped_column(
-        String(36),
-        primary_key = True,
-        default=lambda: str(uuid4()),
+    id: Mapped[int] = mapped_column(
+        primary_key=True,
+        index=True,
     )
 
-    trace_id: Mapped[str] = mapped_column(
+    trace_id: Mapped[int] = mapped_column(
         ForeignKey("agent_traces.id", ondelete="CASCADE"),
         nullable=False,
-        index=True
+        index=True,
     )
 
-    user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True
-    )
-
-    # llm, tool or error
-    event_type: Mapped[str] = mapped_column(
-        String(20),
-        nullable=False
-    )
-
-    name: Mapped[str] = mapped_column(
-        String(200),
+    model: Mapped[str] = mapped_column(
+        String(150),
         nullable=False,
     )
 
-    provider: Mapped[str | None] = mapped_column(
-        String(100),
-        nullable=True,
-    )
-
-    model_name: Mapped[str | None] = mapped_column(
-        String(200),
-        nullable=True,
-    )
-
-    status: Mapped[str] = mapped_column(
-        String(20),
+    input_tokens: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
         nullable=False,
     )
 
-    started_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
+    output_tokens: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
         nullable=False,
-        default=utc_now,
     )
 
-    finished_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True),
-        nullable=True,
+    estimated_cost: Mapped[float] = mapped_column(
+        Float,
+        default=0.0,
+        nullable=False,
     )
 
     latency_ms: Mapped[int | None] = mapped_column(
@@ -75,51 +60,19 @@ class LLMEvent(Base):
         nullable=True,
     )
 
-    input_tokens: Mapped[int | None] = mapped_column(
-        Integer,
-        nullable=True,
+    status: Mapped[str] = mapped_column(
+        String(30),
+        default="success",
+        nullable=False,
     )
 
-    output_tokens: Mapped[int | None] = mapped_column(
-        Integer,
-        nullable=True,
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
     )
 
-    estimated_cost_usd: Mapped[float | None] = mapped_column(
-        Float,
-        nullable=True,
-    )
-
-    error_type: Mapped[str | None] = mapped_column(
-        String(100),
-        nullable=True,
-    )
-
-    error_message: Mapped[str | None] = mapped_column(
-        Text,
-        nullable=True,
-    )
-
-    # Small, sanitized metadata only.
-    metadata_json: Mapped[dict | None] = mapped_column(
-        JSON,
-        nullable=True,
-    )
-
-    __table_args__ = (
-        Index(
-            "ix_llm_events_user_started",
-            "user_id",
-            "started_at",
-        ),
-        Index(
-            "ix_llm_events_trace_started",
-            "trace_id",
-            "started_at",
-        ),
-        Index(
-            "ix_llm_events_type_status",
-            "event_type",
-            "status",
-        ),
+    trace = relationship(
+        "AgentTrace",
+        back_populates="llm_events",
     )

@@ -861,4 +861,4 @@ async def admin_list_alerts(
             }
             for alert in result.scalars().all()
         ]
-    }
+    } 

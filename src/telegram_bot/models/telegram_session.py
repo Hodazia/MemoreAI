@@ -10,15 +10,20 @@ Application User
 
 '''
 
-
 from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
     DateTime,
     ForeignKey,
+    UniqueConstraint,
+    func,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import (
+    Mapped,
+    mapped_column,
+    relationship,
+)
 
 from telegram_bot.core.database import Base
 
@@ -27,13 +32,19 @@ class TelegramSession(Base):
 
     __tablename__ = "telegram_sessions"
 
+    __table_args__ = (
+        UniqueConstraint(
+            "telegram_user_id",
+            name="uq_telegram_user_id",
+        ),
+    )
+
     id: Mapped[int] = mapped_column(
         primary_key=True,
     )
 
     telegram_user_id: Mapped[int] = mapped_column(
         BigInteger,
-        unique=True,
         nullable=False,
         index=True,
     )
@@ -44,13 +55,18 @@ class TelegramSession(Base):
         index=True,
     )
 
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        default=datetime.utcnow,
+        server_default=func.now(),
         nullable=False,
     )
 
-    expires_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        nullable=False,
+    user = relationship(
+        "User",
+        back_populates="telegram_sessions",
     )

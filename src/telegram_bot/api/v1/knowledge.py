@@ -33,3 +33,11 @@ async def create_knowledge(
     )
 
     return result
+
+'''
+
+there is no need for this api
+
+
+
+'''

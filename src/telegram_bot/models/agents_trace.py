@@ -1,59 +1,69 @@
-from datetime import datetime, timezone
-from uuid import uuid4
+from datetime import datetime
 
-from sqlalchemy import Integer, String,Text, DateTime, Index, ForeignKey
-from sqlalchemy.orm import Mapped, mapped_column 
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    String,
+    Text,
+    Index,
+    func,
+)
+from sqlalchemy.orm import (
+    Mapped,
+    mapped_column,
+    relationship,
+)
+
 from telegram_bot.core.database import Base
 
 
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
 class AgentTrace(Base):
+
     __tablename__ = "agent_traces"
-    id: Mapped[str] = mapped_column(
-        String(36),
+
+    __table_args__ = (
+        Index(
+            "ix_agent_traces_user_created",
+            "user_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
         primary_key=True,
-        default = lambda: str(uuid4())
+        index=True,
+    )
+
+    request_id: Mapped[str] = mapped_column(
+        String(100),
+        unique=True,
+        nullable=False,
+        index=True,
     )
 
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True
+    )
+
+    conversation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
     )
 
     status: Mapped[str] = mapped_column(
-        String(20),
+        String(30),
+        default="running",
         nullable=False,
-        default="running"
     )
 
-    started_at:Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        nullable=False,
-        default=utc_now
-    )
-
-    finished_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True),
+    input_message: Mapped[str | None] = mapped_column(
+        Text,
         nullable=True,
     )
 
-    latency_ms: Mapped[int | None] = mapped_column(
-        Integer,
-        nullable=True,
-    )
-
-    event_count: Mapped[int] = mapped_column(
-        Integer,
-        nullable=False,
-        default=0,
-    )
-
-    # Trace-level error summary
-    error_type: Mapped[str | None] = mapped_column(
-        String(100),
+    output_message: Mapped[str | None] = mapped_column(
+        Text,
         nullable=True,
     )
 
@@ -62,15 +72,31 @@ class AgentTrace(Base):
         nullable=True,
     )
 
-    __table_args__ = (
-        Index(
-            "ix_agent_traces_user_started",
-            "user_id",
-            "started_at",
-        ),
-        Index(
-            "ix_agent_traces_user_status",
-            "user_id",
-            "status",
-        ),
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    llm_events = relationship(
+        "LLMEvent",
+        back_populates="trace",
+        cascade="all, delete-orphan",
+    )
+
+    tool_events = relationship(
+        "ToolEvent",
+        back_populates="trace",
+        cascade="all, delete-orphan",
     )

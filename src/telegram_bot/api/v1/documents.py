@@ -26,3 +26,19 @@ async def list_documents(
     )
 
     return result.scalars().all()
+
+# add new api's later, currently only lists the documents,
+'''
+
+what we should do is -
+- we let a user upload the document be it in any format pdf, docx and others
+and we store it in S3, store its url in documents DB url and then store the embeddings
+in vector DB like pinecone
+- so when a user makes a request for any of its pdf, we do RAG
+
+But for API's we shall just let the user know different list of files that it currently has
+via /documents -> list all the documents it has,
+
+We can figure out more endpoints as well 
+
+'''

@@ -5,8 +5,15 @@ from sqlalchemy import (
     ForeignKey,
     String,
     Text,
+    CheckConstraint,
+    Index,
+    func,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import (
+    Mapped,
+    mapped_column,
+    relationship,
+)
 
 from telegram_bot.core.database import Base
 
@@ -15,6 +22,18 @@ class Message(Base):
 
     __tablename__ = "messages"
 
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('user', 'assistant', 'system', 'tool')",
+            name="ck_message_role",
+        ),
+        Index(
+            "ix_messages_conversation_created",
+            "conversation_id",
+            "created_at",
+        ),
+    )
+
     id: Mapped[int] = mapped_column(
         primary_key=True,
         index=True,
@@ -22,18 +41,16 @@ class Message(Base):
 
     conversation_id: Mapped[int] = mapped_column(
         ForeignKey(
-            "conversations.id", # it is a foreign key mapped to primary key id of conversations table
+            "conversations.id",
             ondelete="CASCADE",
-        ),  # if a row in the conversations table is delted, the DB will automatically delete  any rows in the table that refer to that conversation
+        ),
         nullable=False,
-        index=True,
     )
 
     role: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
     )
-    # it will contain user, assistant
 
     content: Mapped[str] = mapped_column(
         Text,
@@ -42,6 +59,11 @@ class Message(Base):
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        default=datetime.utcnow,
+        server_default=func.now(),
         nullable=False,
+    )
+
+    conversation = relationship(
+        "Conversation",
+        back_populates="messages",
     )

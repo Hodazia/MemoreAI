@@ -494,3 +494,11 @@ async def update_observability_alert(
     await db.refresh(rule)
 
     return serialize_alert(rule)
+
+'''
+we will reimplement observability, since we will use AWS services to make LLM calls, and we will use 
+GenAI observability service to estimate the call costs over time,
+
+[] this is something to be done at the last,
+
+'''
