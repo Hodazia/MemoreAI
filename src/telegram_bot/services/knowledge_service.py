@@ -4,10 +4,9 @@ via different pinceonce namespaces
 
 '''
 
-from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from telegram_bot.vectorstore.pinecone import get_vector_store
+from telegram_bot.integrations.pinecone.client import get_vector_store
 
 text_splitter = RecursiveCharacterTextSplitter(
     chunk_size=800,

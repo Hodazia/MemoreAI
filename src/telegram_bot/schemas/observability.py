@@ -37,20 +37,22 @@ class TraceEventResponse(BaseModel):
     event_type: str
     name: str
     status: str
-    model_name: str | None
-    latency_ms: int | None
-    input_tokens: int | None
-    output_tokens: int | None
-    estimated_cost_usd: float | None
-    error_type: str | None
+    model_name: str | None = None
+    tool_name: str | None = None
+    latency_ms: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    estimated_cost_usd: float | None = None
+    error_message: str | None = None
     started_at: datetime
 
 
 class TraceResponse(BaseModel):
-    trace_id: str
+    id: str
+    request_id: str
     status: str
     latency_ms: int | None
-    event_count: int
+    event_count: int = 0
     started_at: datetime
-    finished_at: datetime | None
-    events: list[TraceEventResponse]
+    completed_at: datetime | None = None
+    events: list[TraceEventResponse] = []

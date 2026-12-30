@@ -2,7 +2,6 @@ import logging
 
 from telegram import Update
 from telegram.ext import ContextTypes
-from sqlalchemy import select
 
 from telegram_bot.services.memory_service import create_memory,list_memories, update_memory, delete_memory, delete_all_memories
 from telegram_bot.services.auth_service import get_telegram_session

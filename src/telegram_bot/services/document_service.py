@@ -56,17 +56,19 @@ async def delete_user_document(
         )
 
     # Mark deletion in progress.
+    previous_status = document.status
     document.status = "deleting"
 
     await db.commit()
 
     try:
 
-        # 1. Remove document embeddings.
-        await delete_document_vectors(
-            user_id=user_id,
-            document_id=document.id,
-        )
+        # 1. Remove document embeddings (skip if never indexed).
+        if document.chunks_count or previous_status == "indexed":
+            await delete_document_vectors(
+                user_id=user_id,
+                document_id=document.id,
+            )
 
         # 2. Remove original S3 document.
         await delete_s3_document(
@@ -86,5 +88,11 @@ async def delete_user_document(
             document_id,
         )
 
+        # The "deleting" status was committed before external calls, so a plain
+        # rollback() cannot undo it. Restore the previous status explicitly.
         await db.rollback()
+        document = await db.get(Document, document_id)
+        if document is not None:
+            document.status = previous_status
+            await db.commit()
         raise

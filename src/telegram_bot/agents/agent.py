@@ -5,8 +5,7 @@ from telegram_bot.agents.prompts import SYSTEM_PROMPT
 from telegram_bot.core.config import get_settings
 from telegram_bot.agents.tools import (
     AgentContext,
-    build_agent_tools,
-    build_document_tools
+    build_agent_tools
 )
 from telegram_bot.core.database import AsyncSessionLocal
 from telegram_bot.services.memory_service import get_memories_for_agent
@@ -35,7 +34,29 @@ llm = ChatOpenAI(
 #     system_prompt=SYSTEM_PROMPT,
 # )
 
-async def ask_agent(messages: list[tuple[str, str]],user_id: int,*, observability:bool= True) -> str:
+def _last_user_text(messages) -> str | None:
+    for item in reversed(list(messages or [])):
+        role = None
+        content = None
+        if isinstance(item, tuple) and len(item) >= 2:
+            role, content = item[0], item[1]
+        elif isinstance(item, dict):
+            role, content = item.get("role"), item.get("content")
+        else:
+            role = getattr(item, "type", None)
+            content = getattr(item, "content", None)
+        if role in {"user", "human"} and isinstance(content, str):
+            return content
+    return None
+
+
+async def ask_agent(
+    messages: list[tuple[str, str]],
+    user_id: int,
+    *,
+    observability: bool = True,
+    conversation_id: int | None = None,
+) -> str:
     """
     Send a user message to the AI agent and return the final response.
     the agent accepts system, user assistant , 
@@ -54,10 +75,12 @@ async def ask_agent(messages: list[tuple[str, str]],user_id: int,*, observabilit
     """
 
     collector = (
-        ObservabilityCollector(user_id=user_id)
+        ObservabilityCollector(user_id=user_id, conversation_id=conversation_id)
         if observability
         else None
     )
+    if collector is not None:
+        collector.input_message = _last_user_text(messages)
 
     try:
 
@@ -125,15 +148,18 @@ async def ask_agent(messages: list[tuple[str, str]],user_id: int,*, observabilit
 
         final_message = result["messages"][-1]
 
-        if collector is not None:
-            collector.mark_success()
-
         # Normal text responses from the agent are strings.
         if isinstance(final_message.content, str):
-            return final_message.content
+            text_response = final_message.content
+        else:
+            # Handle structured/multimodal content defensively.
+            text_response = str(final_message.content)
 
-        # Handle structured/multimodal content defensively.
-        return str(final_message.content)
+        if collector is not None:
+            collector.output_message = text_response
+            collector.mark_success()
+
+        return text_response
     
     except Exception as exc:
         if collector is not None:

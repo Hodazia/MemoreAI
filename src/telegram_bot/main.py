@@ -1,28 +1,30 @@
-
 import logging
+import secrets
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 
 from telegram import Update
 
-from telegram_bot.core.config import get_settings
-from telegram_bot.tg.bot import create_telegram_application
 from telegram_bot.core.admin import create_admin_if_not_exists
-from telegram_bot.api.auth import router as auth_router
-from telegram_bot.api.Admin.extended import router as admin_router
-from telegram_bot.api.documents import router as documents_router
-from telegram_bot.api.knowledge import router as knowledge_router
-from telegram_bot.api.workflows import router as workflows_router
-from telegram_bot.api.observability import router as observability_router
-import telegram_bot.models
+from telegram_bot.core.config import get_settings
 from telegram_bot.core.database import create_tables
+from telegram_bot.tg.bot import create_telegram_application
+from telegram_bot.api.v1.auth import router as auth_router
+from telegram_bot.api.admin.extended import router as admin_router
+from telegram_bot.api.v1.admin import router as admin_basic_router
+from telegram_bot.api.v1.documents import router as documents_router
+from telegram_bot.api.v1.knowledge import router as knowledge_router
+from telegram_bot.api.v1.observability import router as observability_router
+import telegram_bot.models  # noqa: F401 - ensure all ORM models are registered
 
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
+# Avoid logging every outbound LLM/Telegram HTTP request at INFO.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 logger = logging.getLogger(__name__)
 
@@ -31,44 +33,93 @@ settings = get_settings()
 telegram_application = create_telegram_application()
 
 
+def _webhook_url() -> str:
+    base = settings.webhook_base_url.rstrip("/")
+    path = settings.webhook_path
+    if not path.startswith("/"):
+        path = "/" + path
+    return f"{base}{path}"
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-
     logger.info("Starting application...")
+    use_webhook = bool(settings.webhook_base_url and settings.webhook_base_url.strip())
 
-    #create DB tables
-    await create_tables()
+    tg_initialized = False
+    tg_started = False
+    polling_started = False
 
-    await telegram_application.initialize()
-    await telegram_application.start()
-    await create_admin_if_not_exists()
+    try:
+        # Create/upgrade database tables before anything queries them.
+        await create_tables()
 
-    if settings.webhook_base_url:
+        await telegram_application.initialize()
+        tg_initialized = True
 
-        webhook_url = (
-            f"{settings.webhook_base_url}"
-            f"{settings.webhook_path}"
-        )
+        if use_webhook:
+            webhook_url = _webhook_url()
+            if not settings.telegram_webhook_secret:
+                logger.warning(
+                    "TELEGRAM_WEBHOOK_SECRET is not set. Set it so Telegram "
+                    "webhook requests can be authenticated."
+                )
 
-        logger.info(
-            "Setting Telegram webhook: %s",
-            webhook_url,
-        )
+            logger.info("Setting Telegram webhook: %s", webhook_url)
+            await telegram_application.bot.set_webhook(
+                url=webhook_url,
+                allowed_updates=["message"],
+                secret_token=settings.telegram_webhook_secret or None,
+                drop_pending_updates=False,
+            )
+        else:
+            # Telegram rejects getUpdates while a webhook is still configured.
+            await telegram_application.bot.delete_webhook(
+                drop_pending_updates=False
+            )
 
-        await telegram_application.bot.set_webhook(
-            url=webhook_url,
-            allowed_updates=Update.ALL_TYPES,
-        )
+        await telegram_application.start()
+        tg_started = True
 
-    yield
+        if not use_webhook and telegram_application.updater is not None:
+            await telegram_application.updater.start_polling(
+                allowed_updates=["message"],
+                drop_pending_updates=False,
+            )
+            polling_started = True
+            logger.info("Telegram long polling started")
 
-    logger.info("Stopping application...")
+        await create_admin_if_not_exists()
+        logger.info("Application startup complete (mode=%s)", "webhook" if use_webhook else "polling")
 
-    if settings.webhook_base_url:
-        await telegram_application.bot.delete_webhook()
+        yield
 
-    await telegram_application.stop()
-    await telegram_application.shutdown()
+    finally:
+        logger.info("Stopping application...")
+
+        if polling_started and telegram_application.updater is not None:
+            try:
+                if telegram_application.updater.running:
+                    await telegram_application.updater.stop()
+            except Exception:
+                logger.exception("Failed to stop Telegram polling")
+
+        if tg_started:
+            try:
+                if telegram_application.running:
+                    await telegram_application.stop()
+            except Exception:
+                logger.exception("Failed to stop Telegram application")
+
+        if tg_initialized:
+            try:
+                await telegram_application.shutdown()
+            except Exception:
+                logger.exception("Failed to shut down Telegram application")
+
+        # Intentionally do NOT delete the Telegram webhook on shutdown:
+        # deleting it on every --reload / restart causes message loss and
+        # webhook flapping.
 
 
 app = FastAPI(
@@ -80,16 +131,13 @@ app = FastAPI(
 
 app.include_router(auth_router)
 app.include_router(admin_router)
+# Mounted after admin_router: /admin/users resolves to the paginated handler
+# above, while unique routes (/admin/conversations, /admin/stats) are served.
+app.include_router(admin_basic_router)
 app.include_router(knowledge_router)
 app.include_router(documents_router)
-'''
-GET /documents
-Authorization: Bearer <your-access-token>
-
-the users shall never be able to list other user's documents!!
-'''
-app.include_router(workflows_router)
 app.include_router(observability_router)
+
 
 @app.get("/health")
 async def health_check():
@@ -102,29 +150,49 @@ async def health_check():
 
 @app.post(settings.webhook_path)
 async def telegram_webhook(request: Request):
+    expected_secret = settings.telegram_webhook_secret
+    if expected_secret:
+        provided = request.headers.get(
+            "X-Telegram-Bot-Api-Secret-Token",
+            "",
+        )
+        if not secrets.compare_digest(
+            provided.encode("utf-8"),
+            expected_secret.encode("utf-8"),
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Invalid webhook secret token",
+            )
 
     try:
         data = await request.json()
-
-        update = Update.de_json(
-            data=data,
-            bot=telegram_application.bot,
-        )
-        # the above method converts the JSON data into a telegram bot
-
-        await telegram_application.update_queue.put(update)
-
-        return {
-            "status": "ok",
-        }
-
     except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Request body must be valid JSON",
+        ) from exc
 
-        logger.exception(
-            "Failed to process Telegram webhook"
+    if not isinstance(data, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="Update payload must be a JSON object",
         )
 
+    try:
+        update = Update.de_json(data=data, bot=telegram_application.bot)
+    except Exception as exc:
+        logger.warning("Rejected malformed Telegram update: %s", type(exc).__name__)
         raise HTTPException(
-            status_code=500,
-            detail="Failed to process Telegram update",
+            status_code=400,
+            detail="Malformed Telegram update",
         ) from exc
+
+    if update is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Empty Telegram update",
+        )
+
+    await telegram_application.update_queue.put(update)
+    return {"status": "ok"}

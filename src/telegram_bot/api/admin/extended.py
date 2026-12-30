@@ -2,11 +2,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import (
-    APIRouter, Depends, HTTPException, Query, status
+    APIRouter, Depends, HTTPException, Query
 )
 
-from pydantic import BaseModel, Field
-from sqlalchemy import select, func, desc, or_
+from pydantic import BaseModel
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from telegram_bot.api.dependencies import get_admin_user
@@ -14,28 +14,30 @@ from telegram_bot.core.database import get_db
 
 from telegram_bot.models.document import Document
 from telegram_bot.models.user import User
-from telegram_bot.models.workflow import Workflow
 from telegram_bot.models.conversation import Conversation
 from telegram_bot.models.message import Message
 from telegram_bot.models.agents_trace import AgentTrace
 from telegram_bot.models.llm_event import LLMEvent
 from telegram_bot.models.observability import ObservabilityAlert
+from telegram_bot.services.observability.metrics_service import (
+    infer_provider,
+    trace_latency_expr,
+    trace_latency_ms,
+)
 
 router = APIRouter(
     prefix="/admin",
     tags=["Admin Control Plane"]
 )
 
+
 class UserStatusUpdate(BaseModel):
-    is_active:bool
+    is_active: bool
 
 
-class WorkflowStatusUpdate(BaseModel):
-    enabled:bool
-
-def pagination_params(page:int, page_size:int):
+def pagination_params(page: int, page_size: int):
     offset = (page - 1) * page_size
-    return offset , page_size
+    return offset, page_size
 
 
 def paginated_response(items, total, page, page_size):
@@ -49,10 +51,29 @@ def paginated_response(items, total, page, page_size):
         },
     }
 
+
+def _serialize_trace(trace: AgentTrace) -> dict:
+    error_type = None
+    if trace.error_message and ":" in trace.error_message:
+        error_type = trace.error_message.split(":", 1)[0].strip()[:100]
+    return {
+        "id": str(trace.id),
+        "request_id": trace.request_id,
+        "user_id": trace.user_id,
+        "status": trace.status,
+        "started_at": trace.started_at,
+        "finished_at": trace.completed_at,
+        "completed_at": trace.completed_at,
+        "latency_ms": trace_latency_ms(trace),
+        "error_type": error_type,
+        "error_message": trace.error_message,
+    }
+
+
 @router.get("/dashboard")
 async def admin_dashboard(
-    db:AsyncSession = Depends(get_db),
-    admin:User  = Depends(get_admin_user),
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_admin_user),
 ):
     now = datetime.now(timezone.utc)
     last_24_hours = now - timedelta(hours=24)
@@ -65,7 +86,6 @@ async def admin_dashboard(
         select(func.count(User.id))
         .where(User.is_active.is_(True))
     )
-
 
     conversations = await db.scalar(
         select(func.count(Conversation.id))
@@ -82,15 +102,6 @@ async def admin_dashboard(
     failed_documents = await db.scalar(
         select(func.count(Document.id))
         .where(Document.status == "failed")
-    )
-
-    workflows = await db.scalar(
-        select(func.count(Workflow.id))
-    )
-
-    enabled_workflows = await db.scalar(
-        select(func.count(Workflow.id))
-        .where(Workflow.enabled.is_(True))
     )
 
     traces = await db.scalar(
@@ -118,10 +129,6 @@ async def admin_dashboard(
             "total": documents or 0,
             "failed": failed_documents or 0,
         },
-        "workflows": {
-            "total": workflows or 0,
-            "enabled": enabled_workflows or 0,
-        },
         "ai": {
             "traces_last_24_hours": traces or 0,
             "failed_traces_last_24_hours": failed_traces or 0,
@@ -132,10 +139,10 @@ async def admin_dashboard(
 @router.get("/users")
 async def admin_list_users(
     search: Optional[str] = None,
-    page:int = Query(1, ge=1),
-    page_size: int = Query(20,ge=1,le=100),
-    db:AsyncSession = Depends(get_db),
-    admin:User = Depends(get_admin_user),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_admin_user),
 ):
     query = select(User)
 
@@ -144,7 +151,6 @@ async def admin_list_users(
             User.username.ilike(f"%{search}%")
         )
 
-    
     total = await db.scalar(
         select(func.count()).select_from(query.subquery())
     )
@@ -206,11 +212,6 @@ async def admin_get_user(
         .where(Document.user_id == user_id)
     )
 
-    workflows = await db.scalar(
-        select(func.count(Workflow.id))
-        .where(Workflow.user_id == user_id)
-    )
-
     return {
         "user": {
             "id": user.id,
@@ -223,7 +224,6 @@ async def admin_get_user(
             "conversations": conversations or 0,
             "messages": messages or 0,
             "documents": documents or 0,
-            "workflows": workflows or 0,
         },
     }
 
@@ -257,6 +257,7 @@ async def admin_update_user_status(
         "is_active": user.is_active,
     }
 
+
 @router.get("/documents")
 async def admin_list_documents(
     user_id: Optional[int] = None,
@@ -267,10 +268,7 @@ async def admin_list_documents(
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(get_admin_user),
 ):
-    '''
-    get documents of all the users
-    
-    '''
+    """Get documents across all users (admin only)."""
     query = select(Document)
 
     if user_id is not None:
@@ -307,6 +305,7 @@ async def admin_list_documents(
             "file_type": document.file_type,
             "file_size": document.file_size,
             "status": document.status,
+            "chunks_count": document.chunks_count,
             "error_message": document.error_message,
             "created_at": document.created_at,
             "updated_at": document.updated_at,
@@ -319,30 +318,8 @@ async def admin_list_documents(
     )
 
 
-@router.get("/documents/{document_id}")
-async def admin_get_document(
-    document_id: int,
-    db: AsyncSession = Depends(get_db),
-    admin: User = Depends(get_admin_user),
-):
-    document = await db.get(Document, document_id)
-
-    if document is None:
-        raise HTTPException(404, "Document not found")
-
-    return {
-        "id": document.id,
-        "user_id": document.user_id,
-        "original_filename": document.original_filename,
-        "file_type": document.file_type,
-        "file_size": document.file_size,
-        "status": document.status,
-        "error_message": document.error_message,
-        "created_at": document.created_at,
-        "updated_at": document.updated_at,
-    }
-
-
+# NOTE: /documents/stats MUST be registered before /documents/{document_id}
+# so FastAPI does not try to parse "stats" as an integer document_id.
 @router.get("/documents/stats")
 async def admin_document_stats(
     db: AsyncSession = Depends(get_db),
@@ -368,107 +345,32 @@ async def admin_document_stats(
         ]
     }
 
-@router.get("/workflows")
-async def admin_list_workflows(
-    user_id: Optional[int] = None,
-    enabled: Optional[bool] = None,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
+
+@router.get("/documents/{document_id}")
+async def admin_get_document(
+    document_id: int,
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(get_admin_user),
 ):
-    query = select(Workflow)
+    document = await db.get(Document, document_id)
 
-    if user_id is not None:
-        query = query.where(Workflow.user_id == user_id)
-
-    if enabled is not None:
-        query = query.where(Workflow.enabled.is_(enabled))
-
-    total = await db.scalar(
-        select(func.count()).select_from(query.subquery())
-    )
-
-    offset, limit = pagination_params(page, page_size)
-
-    result = await db.execute(
-        query
-        .order_by(Workflow.next_run_at.asc())
-        .offset(offset)
-        .limit(limit)
-    )
-
-    workflows = result.scalars().all()
-
-    items = [
-        {
-            "id": workflow.id,
-            "user_id": workflow.user_id,
-            "name": workflow.name,
-            "schedule_time": workflow.schedule_time,
-            "timezone": workflow.timezone,
-            "next_run_at": workflow.next_run_at,
-            "telegram_enabled": workflow.telegram_enabled,
-            "email_enabled": workflow.email_enabled,
-            "enabled": workflow.enabled,
-            "created_at": workflow.created_at,
-        }
-        for workflow in workflows
-    ]
-
-    return paginated_response(
-        items, total or 0, page, page_size
-    )
-
-
-@router.get("/workflows/{workflow_id}")
-async def admin_get_workflow(
-    workflow_id: int,
-    db: AsyncSession = Depends(get_db),
-    admin: User = Depends(get_admin_user),
-):
-    workflow = await db.get(Workflow, workflow_id)
-
-    if workflow is None:
-        raise HTTPException(404, "Workflow not found")
+    if document is None:
+        raise HTTPException(404, "Document not found")
 
     return {
-        "id": workflow.id,
-        "user_id": workflow.user_id,
-        "name": workflow.name,
-        "prompt": workflow.prompt,
-        "schedule_time": workflow.schedule_time,
-        "timezone": workflow.timezone,
-        "next_run_at": workflow.next_run_at,
-        "telegram_enabled": workflow.telegram_enabled,
-        "email_enabled": workflow.email_enabled,
-        "enabled": workflow.enabled,
-        "created_at": workflow.created_at,
+        "id": document.id,
+        "user_id": document.user_id,
+        "original_filename": document.original_filename,
+        "file_type": document.file_type,
+        "file_size": document.file_size,
+        "chunks_count": document.chunks_count,
+        "s3_bucket": document.s3_bucket,
+        "status": document.status,
+        "error_message": document.error_message,
+        "created_at": document.created_at,
+        "updated_at": document.updated_at,
     }
 
-
-@router.patch("/workflows/{workflow_id}/status")
-async def admin_update_workflow_status(
-    workflow_id: int,
-    payload: WorkflowStatusUpdate,
-    db: AsyncSession = Depends(get_db),
-    admin: User = Depends(get_admin_user),
-):
-    workflow = await db.get(Workflow, workflow_id)
-
-    if workflow is None:
-        raise HTTPException(404, "Workflow not found")
-
-    workflow.enabled = payload.enabled
-
-    await db.commit()
-    await db.refresh(workflow)
-
-    return {
-        "message": "Workflow status updated",
-        "workflow_id": workflow.id,
-        "enabled": workflow.enabled,
-    }
 
 @router.get("/knowledge/overview")
 async def admin_knowledge_overview(
@@ -552,6 +454,7 @@ async def admin_user_knowledge(
         ],
     }
 
+
 @router.get("/observability/overview")
 async def admin_observability_overview(
     hours: int = Query(24, ge=1, le=720),
@@ -564,16 +467,12 @@ async def admin_observability_overview(
         select(
             func.count(AgentTrace.id),
             func.sum(
-                func.cast(
-                    AgentTrace.status.in_(
-                        ["failed", "error", "failure"]
-                    ),
-                    # Boolean cast works on PostgreSQL.
-                    # See the alternative below if using another DB.
-                    AgentTrace.status.type
+                case(
+                    (AgentTrace.status.in_(["failed", "error", "failure"]), 1),
+                    else_=0,
                 )
             ),
-            func.avg(AgentTrace.latency_ms),
+            func.avg(trace_latency_expr()),
         )
         .where(AgentTrace.started_at >= since)
     )
@@ -587,12 +486,11 @@ async def admin_observability_overview(
             func.count(LLMEvent.id),
             func.sum(LLMEvent.input_tokens),
             func.sum(LLMEvent.output_tokens),
-            func.sum(LLMEvent.estimated_cost_usd),
+            func.sum(LLMEvent.estimated_cost),
         )
-        .where(
-            LLMEvent.started_at >= since,
-            LLMEvent.event_type == "llm",
-        )
+        .select_from(LLMEvent)
+        .join(AgentTrace, LLMEvent.trace_id == AgentTrace.id)
+        .where(AgentTrace.started_at >= since)
     )
 
     calls, input_tokens, output_tokens, total_cost = (
@@ -604,7 +502,7 @@ async def admin_observability_overview(
         "generated_at": datetime.now(timezone.utc),
         "traces": {
             "total": total_traces or 0,
-            "failed": failed_traces or 0,
+            "failed": int(failed_traces or 0),
             "error_rate_percent": (
                 (failed_traces or 0) / total_traces * 100
                 if total_traces else None
@@ -616,8 +514,8 @@ async def admin_observability_overview(
         },
         "llm": {
             "calls": calls or 0,
-            "input_tokens": input_tokens or 0,
-            "output_tokens": output_tokens or 0,
+            "input_tokens": int(input_tokens or 0),
+            "output_tokens": int(output_tokens or 0),
             "estimated_cost_usd": (
                 float(total_cost)
                 if total_cost is not None else None
@@ -644,7 +542,7 @@ async def admin_user_observability(
     trace_result = await db.execute(
         select(
             func.count(AgentTrace.id),
-            func.avg(AgentTrace.latency_ms),
+            func.avg(trace_latency_expr()),
         )
         .where(
             AgentTrace.user_id == user_id,
@@ -659,12 +557,13 @@ async def admin_user_observability(
             func.count(LLMEvent.id),
             func.sum(LLMEvent.input_tokens),
             func.sum(LLMEvent.output_tokens),
-            func.sum(LLMEvent.estimated_cost_usd),
+            func.sum(LLMEvent.estimated_cost),
         )
+        .select_from(LLMEvent)
+        .join(AgentTrace, LLMEvent.trace_id == AgentTrace.id)
         .where(
-            LLMEvent.user_id == user_id,
-            LLMEvent.started_at >= since,
-            LLMEvent.event_type == "llm",
+            AgentTrace.user_id == user_id,
+            AgentTrace.started_at >= since,
         )
     )
 
@@ -679,8 +578,8 @@ async def admin_user_observability(
         ),
         "llm": {
             "calls": calls or 0,
-            "input_tokens": input_tokens or 0,
-            "output_tokens": output_tokens or 0,
+            "input_tokens": int(input_tokens or 0),
+            "output_tokens": int(output_tokens or 0),
             "estimated_cost_usd": (
                 float(cost) if cost is not None else None
             ),
@@ -724,17 +623,7 @@ async def admin_list_traces(
     )
 
     items = [
-        {
-            "id": str(trace.id),
-            "user_id": trace.user_id,
-            "status": trace.status,
-            "started_at": trace.started_at,
-            "finished_at": trace.finished_at,
-            "latency_ms": trace.latency_ms,
-            "event_count": trace.event_count,
-            "error_type": trace.error_type,
-            "error_message": trace.error_message,
-        }
+        _serialize_trace(trace)
         for trace in result.scalars().all()
     ]
 
@@ -771,16 +660,13 @@ async def admin_observability_failures(
         "items": [
             {
                 "trace_id": str(trace.id),
-                "user_id": trace.user_id,
-                "status": trace.status,
-                "started_at": trace.started_at,
-                "latency_ms": trace.latency_ms,
-                "error_type": trace.error_type,
-                "error_message": trace.error_message,
+                "request_id": trace.request_id,
+                **_serialize_trace(trace),
             }
             for trace in result.scalars().all()
         ]
     }
+
 
 @router.get("/observability/models")
 async def admin_model_breakdown(
@@ -792,21 +678,18 @@ async def admin_model_breakdown(
 
     result = await db.execute(
         select(
-            LLMEvent.provider,
-            LLMEvent.model_name,
+            LLMEvent.model.label("model_name"),
             func.count(LLMEvent.id).label("calls"),
             func.sum(LLMEvent.input_tokens).label("input_tokens"),
             func.sum(LLMEvent.output_tokens).label("output_tokens"),
-            func.sum(LLMEvent.estimated_cost_usd).label("cost"),
+            func.sum(LLMEvent.estimated_cost).label("cost"),
         )
+        .select_from(LLMEvent)
+        .join(AgentTrace, LLMEvent.trace_id == AgentTrace.id)
         .where(
-            LLMEvent.started_at >= since,
-            LLMEvent.event_type == "llm",
+            AgentTrace.started_at >= since,
         )
-        .group_by(
-            LLMEvent.provider,
-            LLMEvent.model_name,
-        )
+        .group_by(LLMEvent.model)
         .order_by(func.count(LLMEvent.id).desc())
     )
 
@@ -814,7 +697,7 @@ async def admin_model_breakdown(
         "window_hours": hours,
         "items": [
             {
-                "provider": row.provider,
+                "provider": infer_provider(row.model_name),
                 "model": row.model_name,
                 "calls": row.calls,
                 "input_tokens": row.input_tokens or 0,
@@ -858,7 +741,8 @@ async def admin_list_alerts(
                 "status": alert.status,
                 "message": alert.message,
                 "created_at": alert.created_at,
+                "resolved_at": alert.resolved_at,
             }
             for alert in result.scalars().all()
         ]
-    } 
+    }

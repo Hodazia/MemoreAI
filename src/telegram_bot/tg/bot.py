@@ -1,5 +1,8 @@
+import logging
+
 from telegram.ext import (
     Application,
+    ContextTypes,
     CommandHandler,
     ConversationHandler,
     MessageHandler,
@@ -7,11 +10,17 @@ from telegram.ext import (
 )
 
 from telegram_bot.core.config import get_settings
+from telegram_bot.tg.document_handlers import (
+    delete_document_handler,
+    document_upload_handler,
+    documents_handler,
+)
 from telegram_bot.tg.handlers import (
     LOGIN_PASSWORD,
     LOGIN_USERNAME,
     REGISTER_PASSWORD,
     REGISTER_USERNAME,
+    cancel_handler,
     help_handler,
     login_password,
     login_start,
@@ -22,113 +31,76 @@ from telegram_bot.tg.handlers import (
     register_start,
     register_username,
     start_handler,
-    document_upload_handler,
-    documents_handler
 )
-
-from telegram_bot.tg.handlers import (
-    WORKFLOW_NAME,
-    WORKFLOW_PROMPT,
-    WORKFLOW_TIME,
-    WORKFLOW_CHANNELS,
-    WORKFLOW_TIMEZONE, 
-
-    workflow_create_start,
-    workflow_name_input,
-    workflow_prompt_input,
-    workflow_time_input,
-    workflow_timezone_input,
-    workflow_channels_input,
-    workflows_list_handler,
-    workflow_enable_handler,
-    workflow_disable_handler,
-    workflow_run_handler,
-    workflow_toggle_handler,
-    workflow_cancel_handler
-)
-
 from telegram_bot.tg.memory_handlers import (
-    remember_handler, 
-    memory_handler,
-    memory_edit_handler,
-    forget_handler,
+    forget_cancel_handler,
     forget_confirm_handler,
-    forget_cancel_handler
+    forget_handler,
+    memory_edit_handler,
+    memory_handler,
+    remember_handler,
 )
-
 from telegram_bot.tg.observability_commands import (
-    ai_help,
-    ai_health,
-    ai_stats,
+    ai_alerts,
     ai_cost,
     ai_failures,
+    ai_health,
+    ai_help,
     ai_latency,
     ai_models,
-    ai_trace,
+    ai_monitor,
     ai_report,
-    ai_alerts,
-    ai_monitor
+    ai_stats,
+    ai_trace,
 )
 
 settings = get_settings()
 
+logger = logging.getLogger(__name__)
 
-def create_telegram_application():
 
-    application = (
-        Application.builder() # builder pattern for object creation 
-        .token(settings.telegram_bot_token) # obtain this token from telegram bot father
-        .updater(None) #
-        .build()
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Catch-all for unhandled handler exceptions so users aren't left silent."""
+    logger.error(
+        "Unhandled exception while processing update",
+        exc_info=context.error,
     )
+    message = getattr(update, "effective_message", None)
+    if message is not None:
+        try:
+            await message.reply_text(
+                "Sorry, something went wrong while processing your request. "
+                "Please try again."
+            )
+        except Exception:
+            logger.exception("Failed to send error message to user")
 
-    # handlers is an object that determines whether an incoming Telegram update should be processed by a particular callback function!
-    # they are somewhat like routes in fastapi
-    application.add_handler(
-        # it handles Telegram commands that starts with /
-        CommandHandler(
-            "start",
-            start_handler, # the python function to execute at /start
-        )
-    )
 
-    application.add_handler(
-        CommandHandler(
-            "help",
-            help_handler,
-        )
-    )
+def create_telegram_application() -> Application:
+    builder = Application.builder().token(settings.telegram_bot_token)
+    # Webhook mode receives updates via FastAPI into update_queue, so PTB's
+    # Updater is not needed. In polling mode (empty WEBHOOK_BASE_URL) keep it.
+    if settings.webhook_base_url and settings.webhook_base_url.strip():
+        builder = builder.updater(None)
 
-    application.add_handler(
-        CommandHandler(
-            "logout",
-            logout_handler,
-        )
-    )
+    application = builder.build()
+
+    # Shared conversation fallbacks so users can always escape or switch flow.
+    conversation_fallbacks = [
+        CommandHandler("cancel", cancel_handler),
+        CommandHandler("start", start_handler),
+        CommandHandler("help", help_handler),
+    ]
 
     registration_handler = ConversationHandler(
-        # entry_points defines how a conversation starts
-        entry_points=[
-            CommandHandler(
-                "register",
-                register_start,
-            )
-        ],
-        # it returns the REGISTER_USERNAME state, 
-
+        entry_points=[CommandHandler("register", register_start)],
         states={
-
             REGISTER_USERNAME: [
-                # this handler handles ordinary messages based on filters
                 MessageHandler(
-                    # whenever the user sends a normal text message that is not a command, execute message_handler
                     filters.TEXT & ~filters.COMMAND,
                     register_username,
                 )
             ],
-
-            # filters determines whether a Telegram update matches a particular condition
-
             REGISTER_PASSWORD: [
                 MessageHandler(
                     filters.TEXT & ~filters.COMMAND,
@@ -136,29 +108,22 @@ def create_telegram_application():
                 )
             ],
         },
-
-        # they are handlers that can interrupt or exit an ongoing conversation 
-        fallbacks=[],
+        fallbacks=conversation_fallbacks
+        + [
+            CommandHandler("login", login_start),
+            CommandHandler("logout", logout_handler),
+        ],
     )
 
-    # this handler manages multi-step interactions with a user
     login_handler = ConversationHandler(
-        entry_points=[
-            CommandHandler(
-                "login",
-                login_start,
-            )
-        ],
-
+        entry_points=[CommandHandler("login", login_start)],
         states={
-
             LOGIN_USERNAME: [
                 MessageHandler(
                     filters.TEXT & ~filters.COMMAND,
                     login_username,
                 )
             ],
-
             LOGIN_PASSWORD: [
                 MessageHandler(
                     filters.TEXT & ~filters.COMMAND,
@@ -166,129 +131,34 @@ def create_telegram_application():
                 )
             ],
         },
-
-        fallbacks=[],
-    )
-
-    application.add_handler(
-        registration_handler
-    )
-
-    application.add_handler(
-        login_handler
-    )
-
-    # application.add_handler(
-    #     MessageHandler(
-    #         filters.TEXT & ~filters.COMMAND,
-    #         message_handler,
-    #     )
-    # )
-
-    application.add_handler(
-        CommandHandler("documents",documents_handler)
-    )
-
-    application.add_handler(
-        MessageHandler(
-            filters.Document.ALL,
-            document_upload_handler
-        )
-    )
-
-
-    workflow_creation_handler = ConversationHandler(
-        entry_points=[
-            CommandHandler(
-                "workflow_create",
-                workflow_create_start,
-            )
+        fallbacks=conversation_fallbacks
+        + [
+            CommandHandler("register", register_start),
+            CommandHandler("logout", logout_handler),
         ],
-        states={
-            WORKFLOW_NAME: [
-            MessageHandler(
-                filters.TEXT & ~filters.COMMAND,
-                workflow_name_input,
-            )
-        ],
-        WORKFLOW_PROMPT: [
-            MessageHandler(
-                filters.TEXT & ~filters.COMMAND,
-                workflow_prompt_input,
-            )
-        ],
-        WORKFLOW_TIME: [
-            MessageHandler(
-                filters.TEXT & ~filters.COMMAND,
-                workflow_time_input,
-            )
-        ],
-        WORKFLOW_TIMEZONE: [
-            MessageHandler(
-                filters.TEXT & ~filters.COMMAND,
-                workflow_timezone_input,
-            )
-        ],
-        WORKFLOW_CHANNELS: [
-            MessageHandler(
-                filters.TEXT & ~filters.COMMAND,
-                workflow_channels_input,
-            )
-        ],
-    },
-    fallbacks=[
-        CommandHandler(
-            "cancel",
-            workflow_cancel_handler,
-        )
-    ],
     )
 
-    application.add_handler(workflow_creation_handler)
+    application.add_handler(registration_handler)
+    application.add_handler(login_handler)
 
+    application.add_handler(CommandHandler("start", start_handler))
+    application.add_handler(CommandHandler("help", help_handler))
+    application.add_handler(CommandHandler("cancel", cancel_handler))
+    application.add_handler(CommandHandler("logout", logout_handler))
 
+    application.add_handler(CommandHandler("documents", documents_handler))
+    application.add_handler(CommandHandler("delete_doc", delete_document_handler))
     application.add_handler(
-        CommandHandler("workflows", workflows_list_handler)
+        MessageHandler(filters.Document.ALL, document_upload_handler)
     )
 
-    application.add_handler(
-        CommandHandler("workflow_enable", workflow_enable_handler)
-    )
+    application.add_handler(CommandHandler("remember", remember_handler))
+    application.add_handler(CommandHandler("memory", memory_handler))
+    application.add_handler(CommandHandler("memory_edit", memory_edit_handler))
+    application.add_handler(CommandHandler("forget", forget_handler))
+    application.add_handler(CommandHandler("forget_confirm", forget_confirm_handler))
+    application.add_handler(CommandHandler("forget_cancel", forget_cancel_handler))
 
-    application.add_handler(
-        CommandHandler("workflow_disable", workflow_disable_handler)
-    )
-
-    application.add_handler(
-        CommandHandler("workflow_run", workflow_run_handler)
-    )
-
-    application.add_handler(
-        CommandHandler("remember",remember_handler)
-    )
-
-
-    application.add_handler(
-        CommandHandler("memory", memory_handler)
-    )
-
-    application.add_handler(
-        CommandHandler("memory_edit", memory_edit_handler)
-    )
-
-    application.add_handler(
-        CommandHandler("forget", forget_handler)
-    )
-
-    application.add_handler(
-        CommandHandler("forget_confirm", forget_confirm_handler)
-    )
-
-    application.add_handler(
-        CommandHandler("forget_cancel", forget_cancel_handler)
-    )
-
-    #observability commands
     observability_handlers = [
         ("ai_help", ai_help),
         ("ai_health", ai_health),
@@ -302,16 +172,10 @@ def create_telegram_application():
         ("ai_alerts", ai_alerts),
         ("ai_monitor", ai_monitor),
     ]
-
     for command, callback in observability_handlers:
-        application.add_handler(
-            CommandHandler(command, callback)
-        )
+        application.add_handler(CommandHandler(command, callback))
 
-    # --------------------------------------------------
-    # Catch-all text handler LAST
-    # --------------------------------------------------
-
+    # Catch-all text handler LAST.
     application.add_handler(
         MessageHandler(
             filters.TEXT & ~filters.COMMAND,
@@ -319,5 +183,6 @@ def create_telegram_application():
         )
     )
 
+    application.add_error_handler(error_handler)
 
     return application

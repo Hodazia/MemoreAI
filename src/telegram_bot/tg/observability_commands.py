@@ -3,7 +3,6 @@ import logging
 import math
 from datetime import datetime, time, timedelta, timezone
 from html import escape
-from statistics import quantiles
 from typing import Optional
 
 from sqlalchemy import func, select
@@ -15,6 +14,12 @@ from telegram_bot.core.database import AsyncSessionLocal
 from telegram_bot.models.agents_trace import AgentTrace
 from telegram_bot.models.llm_event import LLMEvent
 from telegram_bot.models.observability import ObservabilityAlert
+from telegram_bot.models.tool_event import ToolEvent
+from telegram_bot.services.observability.metrics_service import (
+    infer_provider,
+    trace_latency_ms,
+    trace_lookup_condition,
+)
 from telegram_bot.tg.handlers import get_logged_in_user
 
 logger = logging.getLogger(__name__)
@@ -112,9 +117,9 @@ async def _load_summary(db, user_id: int, since: Optional[datetime] = None):
     )
 
     latencies = sorted(
-        float(trace.latency_ms)
+        float(lat)
         for trace in traces
-        if trace.latency_ms is not None and float(trace.latency_ms) >= 0
+        if (lat := trace_latency_ms(trace)) is not None and lat >= 0
     )
 
     error_rate = (failed / total * 100) if total else None
@@ -141,19 +146,20 @@ async def _load_costs(
     user_id: int,
     since: Optional[datetime] = None,
 ):
-    query = select(LLMEvent).where(
-        LLMEvent.user_id == user_id,
-        LLMEvent.event_type == "llm",
+    query = (
+        select(LLMEvent)
+        .join(AgentTrace, LLMEvent.trace_id == AgentTrace.id)
+        .where(AgentTrace.user_id == user_id)
     )
     if since is not None:
-        query = query.where(LLMEvent.started_at >= since)
+        query = query.where(LLMEvent.created_at >= since)
 
     events = list((await db.execute(query)).scalars().all())
 
     costs = [
-        float(event.estimated_cost_usd)
+        float(event.estimated_cost)
         for event in events
-        if event.estimated_cost_usd is not None
+        if event.estimated_cost is not None
     ]
     input_tokens = [
         int(event.input_tokens)
@@ -320,9 +326,10 @@ async def ai_failures(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     lines = ["<b>❌ Recent Failures</b>\n"]
     for trace in traces:
         lines.append(
-            f"• <code>{_safe(trace.id, 80)}</code>\n"
+            f"• <code>{_safe(trace.id, 80)}</code> "
+            f"(<code>{_safe(trace.request_id, 40)}</code>)\n"
             f"  Started: {_safe(trace.started_at)}\n"
-            f"  Error: {_safe(trace.error_type or trace.error_message or 'Unknown', 180)}\n"
+            f"  Error: {_safe(trace.error_message or 'Unknown', 180)}\n"
         )
 
     lines.append("\nUse <code>/ai_trace TRACE_ID</code> for details.")
@@ -355,18 +362,16 @@ async def ai_models(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     async with AsyncSessionLocal() as db:
         result = await db.execute(
             select(
-                LLMEvent.provider,
-                LLMEvent.model_name,
+                LLMEvent.model,
                 func.count(LLMEvent.id),
                 func.sum(LLMEvent.input_tokens),
                 func.sum(LLMEvent.output_tokens),
-                func.sum(LLMEvent.estimated_cost_usd),
+                func.sum(LLMEvent.estimated_cost),
             )
-            .where(
-                LLMEvent.user_id == user_id,
-                LLMEvent.event_type == "llm",
-            )
-            .group_by(LLMEvent.provider, LLMEvent.model_name)
+            .select_from(LLMEvent)
+            .join(AgentTrace, LLMEvent.trace_id == AgentTrace.id)
+            .where(AgentTrace.user_id == user_id)
+            .group_by(LLMEvent.model)
             .order_by(func.count(LLMEvent.id).desc())
             .limit(15)
         )
@@ -377,10 +382,10 @@ async def ai_models(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     lines = ["<b>🤖 Model Usage</b>\n"]
-    for provider, model, count, input_tokens, output_tokens, cost in rows:
+    for model, count, input_tokens, output_tokens, cost in rows:
         lines.append(
             f"<b>{_safe(model or 'Unknown model', 100)}</b>\n"
-            f"Provider: {_safe(provider or 'Unknown', 80)}\n"
+            f"Provider: {_safe(infer_provider(model), 80)}\n"
             f"Calls: {count}\n"
             f"Input tokens: {input_tokens if input_tokens is not None else 'N/A'}\n"
             f"Output tokens: {output_tokens if output_tokens is not None else 'N/A'}\n"
@@ -404,7 +409,7 @@ async def ai_trace(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     async with AsyncSessionLocal() as db:
         result = await db.execute(
             select(AgentTrace).where(
-                AgentTrace.id == trace_id,
+                trace_lookup_condition(trace_id),
                 AgentTrace.user_id == user_id,
             )
         )
@@ -416,24 +421,57 @@ async def ai_trace(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
         event_result = await db.execute(
             select(LLMEvent)
-            .where(
-                LLMEvent.trace_id == trace_id,
-                LLMEvent.user_id == user_id,
-            )
-            .order_by(LLMEvent.started_at.asc())
+            .where(LLMEvent.trace_id == trace.id)
+            .order_by(LLMEvent.created_at.asc())
             .limit(30)
         )
-        events = event_result.scalars().all()
+        llm_events = list(event_result.scalars().all())
+
+        tool_result = await db.execute(
+            select(ToolEvent)
+            .where(ToolEvent.trace_id == trace.id)
+            .order_by(ToolEvent.created_at.asc())
+            .limit(30)
+        )
+        tool_events = list(tool_result.scalars().all())
+
+    events: list[tuple[datetime, str]] = []
+    for event in llm_events:
+        events.append(
+            (
+                event.created_at,
+                f"• <b>llm: {_safe(event.model, 100)}</b>\n"
+                f"  Status: {_safe(event.status)} | "
+                f"Latency: {_format_duration(event.latency_ms)}\n"
+                f"  Tokens: {event.input_tokens} in / {event.output_tokens} out\n"
+                f"  Cost: {_format_usd(float(event.estimated_cost or 0.0))}",
+            )
+        )
+    for event in tool_events:
+        events.append(
+            (
+                event.created_at,
+                f"• <b>tool: {_safe(event.tool_name, 100)}</b>\n"
+                f"  Status: {_safe(event.status)} | "
+                f"Latency: {_format_duration(event.latency_ms)}"
+                + (
+                    f"\n  Error: {_safe(event.error_message, 150)}"
+                    if event.error_message
+                    else ""
+                ),
+            )
+        )
+    events.sort(key=lambda item: item[0] or datetime.min.replace(tzinfo=timezone.utc))
 
     lines = [
         "<b>🔎 Trace Details</b>",
         f"ID: <code>{_safe(trace.id, 100)}</code>",
+        f"Request ID: <code>{_safe(trace.request_id, 100)}</code>",
         f"Status: <b>{_safe(trace.status)}</b>",
         f"Started: {_safe(trace.started_at)}",
-        f"Finished: {_safe(trace.finished_at)}",
-        f"Latency: {_format_duration(trace.latency_ms)}",
-        f"Events: {trace.event_count if trace.event_count is not None else len(events)}",
-        f"Error type: {_safe(trace.error_type)}",
+        f"Finished: {_safe(trace.completed_at)}",
+        f"Latency: {_format_duration(trace_latency_ms(trace))}",
+        f"Events: {len(events)}",
         f"Error: {_safe(trace.error_message)}",
         "",
         "<b>Events</b>",
@@ -442,14 +480,7 @@ async def ai_trace(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not events:
         lines.append("No child events recorded.")
     else:
-        for event in events:
-            lines.append(
-                f"• <b>{_safe(event.event_type)}: {_safe(event.name, 100)}</b>\n"
-                f"  Status: {_safe(event.status)} | "
-                f"Latency: {_format_duration(event.latency_ms)}\n"
-                f"  Model: {_safe(event.model_name, 100)}\n"
-                f"  Cost: {_format_usd(event.estimated_cost_usd)}"
-            )
+        lines.extend(text for _, text in events)
 
     await _send(update, "\n".join(lines))
 

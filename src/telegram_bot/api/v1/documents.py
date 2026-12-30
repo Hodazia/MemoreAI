@@ -21,7 +21,10 @@ async def list_documents(
 ):
     result = await db.execute(
         select(Document)
-        .where(Document.user_id == current_user.id)
+        .where(
+            Document.user_id == current_user.id,
+            Document.status != "deleted",
+        )
         .order_by(Document.created_at.desc())
     )
 

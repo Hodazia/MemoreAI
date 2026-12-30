@@ -1,48 +1,42 @@
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, func
+from sqlalchemy import case, func, select
+
+from telegram_bot.models.agents_trace import AgentTrace
 from telegram_bot.models.llm_event import LLMEvent
+from telegram_bot.services.observability.metrics_service import infer_provider
 
 
 async def get_provider_health(db, user_id: int):
     since = datetime.now(timezone.utc) - timedelta(minutes=15)
 
-    names = await db.execute(
-        select(LLMEvent.provider)
-        .where(
-            LLMEvent.user_id == user_id,
-            LLMEvent.event_type == "llm",
-            LLMEvent.started_at >= since,
+    rows = await db.execute(
+        select(
+            LLMEvent.model,
+            func.count(LLMEvent.id),
+            func.sum(case((LLMEvent.status == "failed", 1), else_=0)),
         )
-        .distinct()
+        .select_from(LLMEvent)
+        .join(AgentTrace, LLMEvent.trace_id == AgentTrace.id)
+        .where(
+            AgentTrace.user_id == user_id,
+            LLMEvent.created_at >= since,
+        )
+        .group_by(LLMEvent.model)
     )
 
-    output = {}
-
-    for (provider,) in names.all():
-        name = provider or "unknown"
-        base = [
-            LLMEvent.user_id == user_id,
-            LLMEvent.provider == provider,
-            LLMEvent.event_type == "llm",
-            LLMEvent.started_at >= since,
-        ]
-
-        total = await db.scalar(
-            select(func.count(LLMEvent.id)).where(*base)
-        ) or 0
-
-        failures = await db.scalar(
-            select(func.count(LLMEvent.id)).where(
-                *base,
-                LLMEvent.status == "failed",
-            )
-        ) or 0
-
-        output[name] = {
-            "external_status": "unknown",
-            "observed_calls": total,
-            "observed_failures": failures,
-        }
+    output: dict[str, dict] = {}
+    for model_name, total, failures in rows.all():
+        name = infer_provider(model_name)
+        entry = output.setdefault(
+            name,
+            {
+                "external_status": "unknown",
+                "observed_calls": 0,
+                "observed_failures": 0,
+            },
+        )
+        entry["observed_calls"] += total or 0
+        entry["observed_failures"] += int(failures or 0)
 
     return output

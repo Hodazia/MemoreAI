@@ -120,6 +120,7 @@ async def save_and_index_document(
             document_id=document.id,
             user_id=user_id,
             s3_key=document.s3_key,
+            original_filename=document.original_filename,
         )
 
         # 8. Update indexing status.

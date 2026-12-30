@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-from uuid import uuid4
 
 from sqlalchemy import Integer, String,Text, DateTime, Index, ForeignKey, Float, Boolean
 from sqlalchemy.orm import Mapped, mapped_column 
@@ -7,7 +6,7 @@ from telegram_bot.core.database import Base
 
 
 def utc_now() -> datetime:
-    return datetime.now()
+    return datetime.now(timezone.utc)
 
 class ObservabilityAlert(Base):
     __tablename__ = "observability_alerts"

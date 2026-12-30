@@ -44,6 +44,7 @@ async def ingest_document(
     document_id: int,
     user_id: int,
     s3_key: str,
+    original_filename: str | None = None,
 ):
 
     namespace = f"user-{user_id}"
@@ -81,13 +82,14 @@ async def ingest_document(
             )
 
         # 4. Attach tenant metadata.
+        display_source = original_filename or Path(s3_key).name
         for index, chunk in enumerate(chunks):
 
             chunk.metadata.update({
                 "user_id": str(user_id),
                 "document_id": str(document_id),
                 "chunk_index": index,
-                "source": Path(s3_key).name,
+                "source": display_source,
             })
 
         # 5. Generate unique vector IDs.
@@ -130,11 +132,25 @@ async def delete_document_vectors(
 
     index = get_pinecone_index()
     namespace = f"user-{user_id}"
-    
-    await asyncio.to_thread(
-        index.delete,
-        namespace=f"user-{user_id}",
-        filter={
-            "document_id": str(document_id),
-        },
-    )
+
+    try:
+        await asyncio.to_thread(
+            index.delete,
+            namespace=namespace,
+            filter={
+                "document_id": str(document_id),
+            },
+        )
+    except Exception as exc:
+        # Deleting from a namespace that has no vectors yet (or never existed)
+        # is a no-op, not a failed deletion.
+        message = str(exc).lower()
+        if "namespace" in message and (
+            "not found" in message or "does not exist" in message
+        ) or "namespacenotfound" in message.replace("_", "").replace(" ", ""):
+            logger.info(
+                "Namespace %s empty/missing during vector delete; skipping.",
+                namespace,
+            )
+            return
+        raise

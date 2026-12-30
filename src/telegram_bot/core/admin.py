@@ -1,3 +1,5 @@
+import asyncio
+
 from sqlalchemy import select
 
 from telegram_bot.core.config import get_settings
@@ -37,11 +39,13 @@ async def create_admin_if_not_exists():
             '''
             return
 
+        hashed = await asyncio.to_thread(
+            hash_password,
+            settings.admin_password,
+        )
         admin = User(
             username=settings.admin_username,
-            password_hash=hash_password(
-                settings.admin_password
-            ),
+            password_hash=hashed,
             is_admin=True,
         )
 

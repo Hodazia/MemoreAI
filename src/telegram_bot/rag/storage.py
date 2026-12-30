@@ -38,7 +38,7 @@ async def upload_document(
         local_path,
         settings.s3_document_bucket,
         s3_key,
-        ExtraArgs=extra_args or None,
+        ExtraArgs=extra_args,
     )
 
     return {

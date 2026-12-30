@@ -9,6 +9,7 @@ from telegram_bot.models.approval import Approval
 from telegram_bot.models.agents_trace import AgentTrace
 from telegram_bot.models.llm_event import LLMEvent
 from telegram_bot.models.tool_event import ToolEvent
+from telegram_bot.models.observability import ObservabilityAlert
 
 __all__ = [
     "User",
@@ -22,4 +23,5 @@ __all__ = [
     "AgentTrace",
     "LLMEvent",
     "ToolEvent",
+    "ObservabilityAlert",
 ]

@@ -1,6 +1,6 @@
 from datetime import datetime 
 
-from sqlalchemy import Boolean, DateTime, String, ForeignKey,func
+from sqlalchemy import DateTime, String, ForeignKey,func
 from sqlalchemy.orm import Mapped, mapped_column , relationship
 
 from telegram_bot.core.database import Base

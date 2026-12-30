@@ -1,17 +1,16 @@
-from dataclasses import dataclass
-from langchain.tools import tool, ToolRuntime
-from langchain_tavily import TavilySearch
-from telegram_bot.services.knowledge_service import (
-    search_user_knowledge,
-)
-
 import asyncio
 import ipaddress
 import logging
 import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
+
+from langchain.tools import tool
 from tavily import TavilyClient
+
+from telegram_bot.services.knowledge_service import (
+    search_user_knowledge,
+)
 
 from telegram_bot.core.config import get_settings
 
@@ -402,8 +401,7 @@ def build_agent_tools(user_id: int):
                 return (
                     "Research is taking longer than the interactive "
                     "request window. Request ID: "
-                    f"{request_id}. Run long research through a "
-                    "background Celery task."
+                    f"{request_id}. Please narrow the topic or try again."
                 )
 
             content = result.get("content", "")
