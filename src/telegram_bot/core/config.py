@@ -47,6 +47,12 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    # s3 configurations
+    aws_region: str = "ap-southeast-1"
+    s3_document_bucket: str
+    aws_access_key_id: str | None = None
+    aws_secret_access_key: str | None = None
+
     redis_url: str = "redis://localhost:6379/0"
     smtp_host: str = "smtp.gmail.com"
     smtp_port: int = 587
