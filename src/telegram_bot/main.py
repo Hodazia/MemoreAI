@@ -15,6 +15,8 @@ from telegram_bot.api.admin.extended import router as admin_router
 from telegram_bot.api.v1.admin import router as admin_basic_router
 from telegram_bot.api.v1.documents import router as documents_router
 from telegram_bot.api.v1.knowledge import router as knowledge_router
+from telegram_bot.api.v1.conversations import router as conversations_router
+from telegram_bot.api.v1.integrations import router as integrations_router
 from telegram_bot.api.v1.observability import router as observability_router
 from telegram_bot.integrations.oauth.router import router as oauth_router
 import telegram_bot.models  # noqa: F401 - ensure all ORM models are registered
@@ -136,6 +138,8 @@ app.include_router(admin_router)
 # above, while unique routes (/admin/conversations, /admin/stats) are served.
 app.include_router(admin_basic_router)
 app.include_router(knowledge_router)
+app.include_router(conversations_router)
+app.include_router(integrations_router)
 app.include_router(documents_router)
 app.include_router(observability_router)
 app.include_router(oauth_router)
