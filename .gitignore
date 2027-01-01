@@ -10,6 +10,8 @@ wheels/
 .venv
 .env
 
+#excalidraw 
+draw_architecture.py
 
 # Uploads
 uploads/

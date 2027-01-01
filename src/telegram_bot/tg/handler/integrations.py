@@ -7,7 +7,11 @@ from telegram.ext import ContextTypes
 
 from telegram_bot.core.config import get_settings
 from telegram_bot.core.database import AsyncSessionLocal
-from telegram_bot.integrations.mcp.config import service_scopes_granted
+from telegram_bot.integrations.mcp.config import (
+    calendar_write_granted,
+    gmail_write_capabilities,
+    service_scopes_granted,
+)
 from telegram_bot.services.auth_service import get_telegram_session
 from telegram_bot.services.integration_service import (
     disconnect_user_integration,
@@ -126,7 +130,13 @@ async def connections_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
             return f"{service_label}: {status} (run /connect {service} to reconnect)"
         who = google.account_email or "connected account"
         if service_scopes_granted(service, google.scopes):
-            return f"{service_label}: connected ({who})"
+            can_write = (
+                gmail_write_capabilities(google.scopes)["compose"]
+                if service == "gmail"
+                else calendar_write_granted(google.scopes)
+            )
+            mode = "read + write" if can_write else "read-only"
+            return f"{service_label}: connected ({who}, {mode})"
         return f"{service_label}: permission not granted yet (run /connect {service})"
 
     def fmt_notion() -> str:

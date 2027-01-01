@@ -16,12 +16,16 @@ async def build_user_mcp_config(db, *, user_id: int) -> dict:
     OAuth scopes for that specific service are included (e.g. a Gmail-only
     Google token must not expose Calendar MCP tools).
 
-    Also includes non-server metadata keys (`google_scopes`) describing the
-    user's Google connection scopes so callers can build accurate prompts.
-    Failures are isolated per provider so one broken integration does not
-    block the rest of the agent.
+    Metadata keys outside `mcpServers`:
+    - `google_scopes`: the user's Google OAuth scopes (or None if not connected)
+    - `mcpScopes`: mapping of service name -> granted OAuth scopes, used to
+      filter individual MCP tools by their required OAuth scopes.
     """
-    server_config: dict = {"mcpServers": {}, "google_scopes": None}
+    server_config: dict = {
+        "mcpServers": {},
+        "mcpScopes": {},
+        "google_scopes": None,
+    }
     connections: dict[str, dict | None] = {}
 
     for service, config in MCP_SERVERS.items():
@@ -40,16 +44,16 @@ async def build_user_mcp_config(db, *, user_id: int) -> dict:
                 connections[provider] = None
 
         connection = connections[provider]
+        scopes = (connection or {}).get("scopes") or []
         if provider == "google":
             server_config["google_scopes"] = (
-                list(connection.get("scopes") or []) if connection else None
+                list(scopes) if connection else None
             )
 
         access_token = (connection or {}).get("access_token")
         if not access_token:
             continue
 
-        scopes = (connection or {}).get("scopes") or []
         if not service_scopes_granted(service, scopes):
             logger.info(
                 "Skipping MCP server %s for user_id=%s: required OAuth scopes not granted",
@@ -63,5 +67,6 @@ async def build_user_mcp_config(db, *, user_id: int) -> dict:
             "transport": "http",
             "headers": {"Authorization": f"Bearer {access_token}"},
         }
+        server_config["mcpScopes"][service] = list(scopes)
 
     return server_config

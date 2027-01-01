@@ -69,7 +69,7 @@ async def lifespan(app: FastAPI):
             logger.info("Setting Telegram webhook: %s", webhook_url)
             await telegram_application.bot.set_webhook(
                 url=webhook_url,
-                allowed_updates=["message"],
+                allowed_updates=["message", "callback_query"],
                 secret_token=settings.telegram_webhook_secret or None,
                 drop_pending_updates=False,
             )
@@ -84,7 +84,7 @@ async def lifespan(app: FastAPI):
 
         if not use_webhook and telegram_application.updater is not None:
             await telegram_application.updater.start_polling(
-                allowed_updates=["message"],
+                allowed_updates=["message", "callback_query"],
                 drop_pending_updates=False,
             )
             polling_started = True

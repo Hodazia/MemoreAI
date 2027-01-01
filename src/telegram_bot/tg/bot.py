@@ -3,6 +3,7 @@ import logging
 from telegram.ext import (
     Application,
     ContextTypes,
+    CallbackQueryHandler,
     CommandHandler,
     ConversationHandler,
     MessageHandler,
@@ -10,6 +11,8 @@ from telegram.ext import (
 )
 
 from telegram_bot.core.config import get_settings
+from telegram_bot.services.approval_service import CALLBACK_PATTERN
+from telegram_bot.tg.handler.approvals import approval_callback_handler
 from telegram_bot.tg.document_handlers import (
     delete_document_handler,
     document_upload_handler,
@@ -179,6 +182,11 @@ def create_telegram_application() -> Application:
     ]
     for command, callback in observability_handlers:
         application.add_handler(CommandHandler(command, callback))
+
+    # Inline-button approval cards (Gmail/Calendar/Notion human-in-the-loop).
+    application.add_handler(
+        CallbackQueryHandler(approval_callback_handler, pattern=CALLBACK_PATTERN)
+    )
 
     # Catch-all text handler LAST.
     application.add_handler(

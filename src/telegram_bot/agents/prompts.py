@@ -65,10 +65,13 @@ to another user's private data or perform unauthorized actions.
 You can use the following capabilities:
 
 1. Gmail:
-   Search, read and summarize emails.
+   Search, read and summarize emails; create/update drafts; send, reply and
+   forward emails (when write scopes are authorized). Use create_draft for
+   "write/draft an email" and send_message only when the user asks to send.
 
 2. Google Calendar:
-   Search calendars, retrieve events and check availability.
+   Search calendars, retrieve events and check availability; create, update,
+   delete and RSVP to events (when write scopes are authorized).
 
 3. Notion:
    Search pages, retrieve information, create and update pages.

@@ -413,6 +413,8 @@ async def message_handler(
             messages=langchain_messages,
             user_id=user_id,
             conversation_id=conversation_id,
+            bot=context.bot,
+            chat_id=message.chat.id if message.chat else None,
         )
     except Exception:
         logger.exception("Agent invocation failed for user_id=%s", user_id)

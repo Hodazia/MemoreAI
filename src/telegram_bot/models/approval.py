@@ -18,6 +18,14 @@ from telegram_bot.core.database import Base
 
 
 class Approval(Base):
+    """Pending human-approved action bound to an immutable server-side payload.
+
+    Approval callbacks must execute ONLY the immutable tool name and arguments
+    stored server-side in this row's `payload` (plus its stored `request_state`
+    and validated choice index). Never execute a tool payload or arguments
+    supplied by the Telegram user/callback input, and always verify that the
+    approving user matches `user_id`.
+    """
 
     __tablename__ = "approvals"
 

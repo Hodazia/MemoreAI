@@ -1,11 +1,26 @@
 
 from contextlib import AsyncExitStack
 import logging
+import re
 
 from langchain.agents import create_agent
-from langchain_core.tools import BaseTool, ToolException
+from langchain_core.tools import StructuredTool, ToolException
 from langchain_openai import ChatOpenAI
-from langchain.mcp import MCPAdapter
+
+from telegram_bot.integrations.mcp.client import (
+    call_mcp_tool,
+    list_remote_tools,
+    mcp_session,
+)
+from telegram_bot.integrations.mcp.config import (
+    MCP_SERVERS,
+    calendar_write_granted,
+    gmail_write_capabilities,
+    tool_scopes_granted,
+)
+from telegram_bot.services.approval_service import (
+    create_and_send_telegram_approval,
+)
 
 from telegram_bot.agents.prompts import SYSTEM_PROMPT
 
@@ -76,40 +91,40 @@ def _last_user_text(messages) -> str | None:
     return None
 
 
-def _extract_block_text(content) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "text":
-                parts.append(str(block.get("text", "")))
-            else:
-                parts.append(str(block))
-        return " ".join(p for p in parts if p)
-    return str(content or "")
-
-
-def _mcp_error_guidance(server_name: str, tool_name: str, detail: str) -> str:
-    detail_short = (detail or "Unknown MCP error").strip().replace("\n", " ")[:400]
+def _mcp_error_guidance(
+    server_name: str,
+    tool_name: str,
+    detail: str,
+    *,
+    is_scope: bool = False,
+    is_denied: bool = False,
+) -> str:
+    detail_short = (detail or "Unknown MCP error").strip().replace("\n", " ")[:500]
     base = f"MCP tool '{tool_name}' on '{server_name}' failed: {detail_short}"
-    if server_name in {"gmail", "calendar"}:
+
+    if is_denied:
         base += (
-            f"\nHow to respond to the user: This is a {server_name} access failure, "
-            "commonly caused by missing OAuth permission/scope for this action (for "
-            "example a read-only token calling a write tool) or insufficient "
-            "authorization. Do NOT tell the user to simply 'try again later' and do "
-            "NOT retry the same failing call in a loop. Explain clearly that the "
-            f"{server_name} action was denied or lacked permission, and ask them to "
-            f"run /connect {server_name} to grant/re-authorize access."
+            "\nHow to respond to the user: The user (or a policy) declined or "
+            "cancelled the confirmation for this action. Do NOT retry this call "
+            "or try alternative write tools to accomplish the same denied action. "
+            "Briefly acknowledge that the action was cancelled and nothing was "
+            "done."
         )
-    elif server_name == "notion":
+    elif is_scope and server_name in {"gmail", "calendar", "notion"}:
         base += (
-            "\nHow to respond to the user: Notion rejected or could not complete "
-            "this action. Explain the reason briefly (e.g. page not shared with "
-            "the integration, or missing permission). If it is an authorization "
-            "problem, ask the user to run /connect notion to reconnect. Never "
-            "claim the action succeeded."
+            f"\nHow to respond to the user: {server_name} rejected this action "
+            "because the token lacks the required OAuth scope (insufficient "
+            "permission — NOT a temporary outage). Do NOT say 'try again later' "
+            f"and do NOT retry. Tell the user to run /connect {server_name} to "
+            "grant/re-authorize the missing permission, and once connected they "
+            "can repeat their request."
+        )
+    elif server_name in {"gmail", "calendar", "notion"}:
+        base += (
+            "\nHow to respond to the user: Explain briefly what failed and never "
+            "claim the action succeeded. Only ask the user to run "
+            f"/connect {server_name} if the error indicates an authorization or "
+            "connection problem; otherwise state the concrete reason."
         )
     return base
 
@@ -118,142 +133,207 @@ def _return_error_text(error: ToolException) -> str:
     return str(error)
 
 
-def _wrap_mcp_tool(tool: BaseTool, server_name: str) -> BaseTool:
-    """Preserve actionable failure info from MCPAdapter tools for the LLM."""
-    original_coroutine = tool.coroutine
-    if original_coroutine is None:
-        return tool
+_TOOL_DESCRIPTION_HINTS = {
+    "create_draft": (
+        " Creates a Gmail draft WITHOUT sending it. Use this when the user asks "
+        "to write, draft, or compose an email."
+    ),
+    "send_message": (
+        " Sends an email immediately (or sends an existing draft when draftId "
+        "is provided). Use this only when the user asks to SEND. May trigger a "
+        "Telegram approval card the user must confirm."
+    ),
+    "reply": " Sends a reply immediately within an existing Gmail thread.",
+    "create_event": " Creates a calendar event (may require Telegram button approval).",
+}
 
-    async def _wrapped_coroutine(**kwargs):
+
+def _sanitize_tool_name(name: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", name or "mcp_tool")
+
+
+def _make_mcp_tool_coroutine(
+    *,
+    session_ctx,
+    server_name: str,
+    provider: str,
+    url: str,
+    tool_name: str,
+    user_id: int | None,
+    bot,
+    chat_id: int | None,
+):
+    async def _run_tool(**kwargs):
         try:
-            result = await original_coroutine(**kwargs)
-        except ToolException as exc:
-            tool_content = getattr(exc, "tool_content", None)
-            detail = (
-                _extract_block_text(tool_content)
-                if tool_content
-                else str(exc)
-            )
-            logger.warning(
-                "MCP tool failed (server=%s, tool=%s): %s",
-                server_name,
-                tool.name,
-                detail[:400],
-            )
-            raise ToolException(
-                _mcp_error_guidance(server_name, tool.name, detail)
-            ) from exc
+            result = await call_mcp_tool(session_ctx, tool_name, kwargs)
         except Exception as exc:
-            detail = f"{type(exc).__name__}: {exc}"
-            logger.warning(
-                "MCP tool raised unexpected error (server=%s, tool=%s): %s",
-                server_name,
-                tool.name,
-                detail[:400],
-            )
             raise ToolException(
-                _mcp_error_guidance(server_name, tool.name, detail)
+                _mcp_error_guidance(server_name, tool_name, f"{type(exc).__name__}: {exc}")
             ) from exc
 
-        content = result[0] if isinstance(result, tuple) and result else result
-        if (
-            isinstance(content, str)
-            and "MCP tool" in content
-            and " failed with " in content
-        ):
-            logger.warning(
-                "MCP tool returned failure text (server=%s, tool=%s): %s",
-                server_name,
-                tool.name,
-                content[:400],
-            )
-            raise ToolException(
-                _mcp_error_guidance(server_name, tool.name, content)
-            )
-        return result
+        status = result.get("status")
+        if status == "success":
+            return result.get("text") or "{}"
 
-    return tool.model_copy(
-        update={
-            "coroutine": _wrapped_coroutine,
-            "handle_tool_error": _return_error_text,
-        }
-    )
+        if status == "input_required":
+            if bot is not None and chat_id is not None and user_id is not None:
+                approval_id = await create_and_send_telegram_approval(
+                    bot=bot,
+                    chat_id=chat_id,
+                    user_id=user_id,
+                    server_name=server_name,
+                    url=url,
+                    provider=provider,
+                    tool_name=tool_name,
+                    arguments=kwargs,
+                    elicitation=result,
+                )
+                if approval_id is not None:
+                    logger.info(
+                        "Approval %s pending for user_id=%s tool=%s.%s",
+                        approval_id,
+                        user_id,
+                        server_name,
+                        tool_name,
+                    )
+                    return (
+                        f"APPROVAL_PENDING (approval_id={approval_id}): A Telegram approval "
+                        "card with Allow/Don't allow buttons was just sent to the user in "
+                        "this chat. The action has NOT been executed yet and is paused "
+                        "waiting for the user's decision. Tell the user clearly what is "
+                        "waiting and ask them to tap a button on the approval card above. "
+                        "Do NOT say the email was sent or the action completed, and do "
+                        "NOT call this tool again for the same action."
+                    )
+                return (
+                    "APPROVAL_UNDELIVERED: This action requires confirmation, but the "
+                    "approval card could not be delivered. Nothing was executed. Ask the "
+                    "user to repeat their request in the Telegram bot chat."
+                )
+
+            return (
+                f"APPROVAL_REQUIRED: This {server_name} action ({tool_name}) requires "
+                "human confirmation before it can run. Tell the user to make this "
+                "request in the Telegram bot chat so they can approve it with the "
+                "confirmation buttons. Do not claim it ran."
+            )
+
+        detail = result.get("text") or "Unknown MCP error"
+        logger.warning(
+            "MCP tool failed (server=%s, tool=%s): %s",
+            server_name,
+            tool_name,
+            detail[:400],
+        )
+        raise ToolException(
+            _mcp_error_guidance(
+                server_name,
+                tool_name,
+                detail,
+                is_scope=bool(result.get("is_scope_error")),
+                is_denied=bool(result.get("is_denied")),
+            )
+        )
+
+    return _run_tool
 
 
 async def load_user_mcp_tools(
     mcp_config: dict,
+    *,
+    user_id: int | None = None,
+    bot=None,
+    chat_id: int | None = None,
 ):
     """
     Connect to each configured MCP server independently.
 
     Returns:
-        AsyncExitStack:
-            Keeps adapters alive during agent execution.
-
-        list:
-            Discovered LangChain MCP tools.
-
-        list:
-            Names of integrations that failed to connect.
+        AsyncExitStack: Keeps sessions alive during agent execution.
+        list: Discovered LangChain MCP tools (filtered to granted scopes).
+        list: Names of integrations that failed to connect.
     """
 
     stack = AsyncExitStack()
-
-    all_mcp_tools = []
-    failed_integrations = []
+    all_mcp_tools: list[StructuredTool] = []
+    failed_integrations: list[str] = []
+    used_names: set[str] = set()
+    mcp_scopes = mcp_config.get("mcpScopes") or {}
 
     try:
-
         servers = mcp_config.get("mcpServers", {})
 
         for server_name, server_config in servers.items():
-
             try:
-
-                # Give every MCP server an independent adapter.
-                single_server_config = {
-                    "mcpServers": {
-                        server_name: server_config
-                    }
-                }
-
-                adapter = await stack.enter_async_context(
-                    MCPAdapter(single_server_config)
+                url = server_config.get("url")
+                headers = server_config.get("headers") or {}
+                session_ctx = await stack.enter_async_context(
+                    mcp_session(url, headers=headers)
                 )
 
-                # Discover tools from this MCP server.
-                tools = [
-                    _wrap_mcp_tool(tool, server_name)
-                    for tool in await adapter.list_tools()
-                ]
+                remote_tools = await list_remote_tools(session_ctx)
+                scopes = mcp_scopes.get(server_name) or []
+                added_for_server = 0
+                hidden_for_scope = 0
+                provider = (MCP_SERVERS.get(server_name) or {}).get("provider", server_name)
 
-                all_mcp_tools.extend(tools)
+                for remote in remote_tools:
+                    raw_name = getattr(remote, "name", None) or ""
+                    if server_name in ("gmail", "calendar") and not tool_scopes_granted(
+                        server_name, raw_name, scopes
+                    ):
+                        hidden_for_scope += 1
+                        continue
 
-                logger.info(
-                    "MCP connected: %s | Tools discovered: %s",
-                    server_name,
-                    len(tools),
-                )
+                    tool_name = _sanitize_tool_name(raw_name)
+                    if tool_name in used_names:
+                        tool_name = _sanitize_tool_name(f"{server_name}_{raw_name}")
+                    used_names.add(tool_name)
 
-                for tool in tools:
-                    logger.debug(
-                        "MCP tool discovered: %s",
-                        tool.name,
+                    schema = (
+                        getattr(remote, "input_schema", None)
+                        or getattr(remote, "inputSchema", None)
+                        or {"type": "object", "properties": {}}
+                    )
+                    description = (
+                        getattr(remote, "description", None) or raw_name
+                    ) + _TOOL_DESCRIPTION_HINTS.get(raw_name, "")
+
+                    coro = _make_mcp_tool_coroutine(
+                        session_ctx=session_ctx,
+                        server_name=server_name,
+                        provider=provider,
+                        url=url,
+                        tool_name=raw_name,
+                        user_id=user_id,
+                        bot=bot,
+                        chat_id=chat_id,
                     )
 
-            except Exception:
+                    tool = StructuredTool(
+                        name=tool_name,
+                        description=description,
+                        args_schema=schema,
+                        coroutine=coro,
+                        handle_tool_error=_return_error_text,
+                    )
+                    all_mcp_tools.append(tool)
+                    added_for_server += 1
 
-                logger.exception(
-                    "Failed to initialize MCP server: %s",
+                logger.info(
+                    "MCP connected: %s | Tools loaded: %s | Hidden (scope not granted): %s",
                     server_name,
+                    added_for_server,
+                    hidden_for_scope,
                 )
 
+            except Exception:
+                logger.exception("Failed to initialize MCP server: %s", server_name)
                 failed_integrations.append(server_name)
 
         return stack, all_mcp_tools, failed_integrations
 
     except Exception:
-
         await stack.aclose()
         raise
 
@@ -268,6 +348,8 @@ async def ask_agent(
     *,
     observability: bool = True,
     conversation_id: int | None = None,
+    bot=None,
+    chat_id: int | None = None,
 ) -> str:
 
     """
@@ -374,7 +456,10 @@ async def ask_agent(
 
         mcp_stack, mcp_tools, failed_integrations = (
             await load_user_mcp_tools(
-                mcp_config
+                mcp_config,
+                user_id=user_id,
+                bot=bot,
+                chat_id=chat_id,
             )
         )
 
@@ -404,43 +489,116 @@ async def ask_agent(
         # --------------------------------------------------
 
         mcp_servers_cfg = mcp_config.get("mcpServers") or {}
+        mcp_scopes = mcp_config.get("mcpScopes") or {}
         google_scopes = mcp_config.get("google_scopes")
         failed_set = set(failed_integrations)
 
-        def _service_status_line(service: str, label: str) -> str:
-            if service in mcp_servers_cfg and service not in failed_set:
-                return f"{label}: connected and tools available."
-            if service in failed_set:
+        def _gmail_status() -> str:
+            if "gmail" in failed_set:
                 return (
-                    f"{label}: authorized, but its MCP server is temporarily "
-                    "unreachable. Tell the user this integration is temporarily "
-                    "unavailable right now."
+                    "Gmail: authorized, but its MCP server is temporarily "
+                    "unreachable. Tell the user Gmail is temporarily unavailable."
                 )
-            if service in ("gmail", "calendar") and google_scopes is not None:
+            if "gmail" in mcp_servers_cfg:
+                gw = gmail_write_capabilities(mcp_scopes.get("gmail"))
+                caps = ["read/search emails"]
+                if gw["compose"]:
+                    caps.append("create/update drafts")
+                if gw["send"]:
+                    caps.append("send/reply emails")
+                if gw["modify"]:
+                    caps.append("forward/label/trash emails")
+                line = "Gmail: connected — available actions: " + ", ".join(caps) + "."
+                if not gw["compose"]:
+                    line += (
+                        " WRITE/DRAFT PERMISSION NOT GRANTED (read-only scope only). "
+                        "If the user asks to write, draft, or send an email, do NOT "
+                        "try unavailable tools — tell them to run /connect gmail "
+                        "and approve Gmail write permission so drafts/sending work."
+                    )
+                else:
+                    line += (
+                        " Use create_draft when the user asks to write/draft an "
+                        "email (it does not send). Use send_message/reply only when "
+                        "the user asks to send. Sending may return APPROVAL_PENDING: "
+                        "that means a button approval card was sent in Telegram and "
+                        "nothing is sent until the user approves it."
+                    )
+                return line
+            if google_scopes is not None:
                 return (
-                    f"{label}: NOT authorized yet — the user's Google account is "
-                    f"connected, but {label} OAuth permission was not granted. "
-                    f"Tell the user to run /connect {service} and approve {label} "
+                    "Gmail: NOT authorized — Google account is connected but Gmail "
+                    "scope was not granted. Tell the user to run /connect gmail."
+                )
+            return "Gmail: not connected. Tell the user to run /connect gmail."
+
+        def _calendar_status() -> str:
+            if "calendar" in failed_set:
+                return (
+                    "Google Calendar: authorized, but its MCP server is temporarily "
+                    "unreachable. Tell the user Calendar is temporarily unavailable."
+                )
+            if "calendar" in mcp_servers_cfg:
+                can_write = calendar_write_granted(mcp_scopes.get("calendar"))
+                line = "Google Calendar: connected — read/list/search events and calendars available."
+                if can_write:
+                    line += (
+                        " Creating/updating/deleting events and RSVPs are available "
+                        "(may prompt a Telegram approval card for user confirmation)."
+                    )
+                else:
+                    line += (
+                        " WRITE PERMISSION NOT GRANTED (read-only scope only). If the "
+                        "user asks to create, edit, delete, or RSVP to events, tell "
+                        "them to run /connect calendar and approve Calendar write "
+                        "permission (do NOT say try again later)."
+                    )
+                return line
+            if google_scopes is not None:
+                return (
+                    "Google Calendar: NOT authorized yet — the user's Google account "
+                    "is connected, but Calendar OAuth permission was not granted. "
+                    "Tell the user to run /connect calendar and approve Calendar "
                     "access, then ask their question again. Do NOT say this is a "
                     "temporary server error."
                 )
-            return (
-                f"{label}: not connected. Tell the user to run /connect {service}."
-            )
+            return "Google Calendar: not connected. Tell the user to run /connect calendar."
+
+        def _notion_status() -> str:
+            if "notion" in failed_set:
+                return (
+                    "Notion: authorized, but its MCP server is temporarily "
+                    "unreachable right now."
+                )
+            if "notion" in mcp_servers_cfg:
+                return "Notion: connected and tools available."
+            return "Notion: not connected. Tell the user to run /connect notion."
 
         integration_context = (
             "\n\nINTEGRATION STATUS (for this authenticated user only)\n"
             + "\n".join(
                 [
-                    _service_status_line("gmail", "Gmail"),
-                    _service_status_line("calendar", "Google Calendar"),
-                    _service_status_line("notion", "Notion"),
+                    _gmail_status(),
+                    _calendar_status(),
+                    _notion_status(),
                 ]
             )
             + "\nChoose tools matching the user's intent: Gmail tools for emails, "
             "Google Calendar tools for meetings/schedule, Notion tools for Notion "
             "pages/databases. Never claim to have accessed an integration or "
-            "performed an action unless its tool returned a successful result.\n"
+            "performed an action unless its tool returned a successful result "
+            "(APPROVAL_PENDING means NOT executed yet — the user must approve it "
+            "via the Telegram approval card buttons; when they later approve, the "
+            "outcome will appear in conversation history).\n"
+            "When calling Google Workspace MCP tools:\n"
+            "1. Select the tool that directly matches the user's intent (use "
+            "send_message when asked to send an email, not create_draft as a "
+            "substitute). Sensitive tools pause for Telegram button confirmation "
+            "automatically.\n"
+            "2. If a tool fails because the user denied, declined, or cancelled "
+            "the approval request, stop immediately and acknowledge the user's "
+            "decision. Do not retry the same action or call an alternative write "
+            "tool unless the user explicitly asks in a new message.\n"
         )
 
         final_system_prompt = (

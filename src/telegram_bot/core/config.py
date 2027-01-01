@@ -71,8 +71,8 @@ class Settings(BaseSettings):
     # MCP server endpoints (user-authenticated OAuth MCP connectors).
     # /mcp/v1self is used for Google Workspace MCP because this agent does not
     # support MCP form elicitation (https://gmail.mcp.claude.com is unreachable).
-    gmail_mcp_url: str = "https://gmailmcp.googleapis.com/mcp/v1self"
-    calendar_mcp_url: str = "https://calendarmcp.googleapis.com/mcp/v1self"
+    gmail_mcp_url: str = "https://gmailmcp.googleapis.com/mcp/v1"
+    calendar_mcp_url: str = "https://calendarmcp.googleapis.com/mcp/v1"
     notion_mcp_url: str = "https://mcp.notion.com/mcp"
 
     redis_url: str = "redis://localhost:6379/0"
