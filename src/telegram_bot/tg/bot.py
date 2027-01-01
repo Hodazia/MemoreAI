@@ -15,7 +15,11 @@ from telegram_bot.tg.document_handlers import (
     document_upload_handler,
     documents_handler,
 )
-from telegram_bot.tg.handler.integrations import connect_handler
+from telegram_bot.tg.handler.integrations import (
+    connect_handler,
+    connections_handler,
+    disconnect_handler,
+)
 from telegram_bot.tg.handlers import (
     LOGIN_PASSWORD,
     LOGIN_USERNAME,
@@ -184,13 +188,10 @@ def create_telegram_application() -> Application:
         )
     )
 
-    # add mcp handlers
-    application.add_handler(
-        CommandHandler(
-        "connect",
-        connect_handler,
-    )
-    )
+    # MCP/OAuth integration handlers
+    application.add_handler(CommandHandler("connect", connect_handler))
+    application.add_handler(CommandHandler("connections", connections_handler))
+    application.add_handler(CommandHandler("disconnect", disconnect_handler))
 
     application.add_error_handler(error_handler)
 

@@ -137,6 +137,14 @@ async def help_handler(
         "/login — Login to your account\n"
         "/logout — Logout from your account\n"
         "/cancel — Cancel registration/login\n\n"
+        "🔌 Integrations\n"
+        "/connect gmail — Connect Gmail\n"
+        "/connect calendar — Connect Google Calendar\n"
+        "/connect notion — Connect Notion\n"
+        "/connections — See connected accounts\n"
+        "/disconnect gmail — Disconnect Gmail\n"
+        "/disconnect calendar — Disconnect Calendar\n"
+        "/disconnect notion — Disconnect Notion\n\n"
         "📚 Documents\n"
         "Send a PDF, DOCX, TXT, CSV, or MD file to upload & index it.\n"
         "/documents — List your documents\n"
@@ -148,7 +156,8 @@ async def help_handler(
         "/forget <id|all> — Delete memories\n\n"
         "📊 Observability\n"
         "/ai_help — AI health, cost & trace commands\n\n"
-        "After logging in, simply send a message to chat."
+        "After logging in, just chat naturally. I’ll pick the right tool "
+        "(Gmail/Calendar/Notion/doc search/web) for your request."
     )
     await send_long_text(update.effective_message, text)
 

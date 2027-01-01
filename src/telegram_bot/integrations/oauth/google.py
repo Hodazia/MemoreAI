@@ -9,6 +9,11 @@ from telegram_bot.core.config import get_settings
 settings = get_settings()
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_REDIRECT_PATH = "/integrations/oauth/google/callback"
+
+
+def google_redirect_uri() -> str:
+    return f"{get_settings().backend_base_url.rstrip('/')}{GOOGLE_REDIRECT_PATH}"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 
@@ -39,10 +44,7 @@ def build_google_authorization_url(
 
     params = {
         "client_id": settings.google_client_id,
-        "redirect_uri": (
-            f"{settings.backend_base_url}"
-            "/integrations/oauth/google/callback"
-        ),
+        "redirect_uri": google_redirect_uri(),
         "response_type": "code",
         "scope": " ".join(GOOGLE_SCOPES[service]),
         "access_type": "offline",
@@ -65,10 +67,7 @@ async def exchange_google_code(
         "code": code,
         "client_id": settings.google_client_id,
         "client_secret": settings.google_client_secret,
-        "redirect_uri": (
-            f"{settings.backend_base_url}"
-            "/integrations/oauth/google/callback"
-        ),
+        "redirect_uri": google_redirect_uri(),
         "grant_type": "authorization_code",
     }
 

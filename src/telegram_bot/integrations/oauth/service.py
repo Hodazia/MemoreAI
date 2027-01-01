@@ -8,15 +8,27 @@ from telegram_bot.core.security import decrypt_secret, encrypt_secret
 from telegram_bot.models.oauth_connection import OAuthConnection
 
 
-def _normalize_scopes(scopes: list[str] | None, token_data: dict) -> list[str]:
-    if scopes:
-        return [s for s in scopes if s]
+def _normalize_scopes(
+    scopes: list[str] | None,
+    token_data: dict,
+    existing_scopes: list[str] | None = None,
+) -> list[str]:
+    # token_data["scope"] (when returned by the provider) is the authoritative
+    # list of scopes granted to this token (Google returns all granted scopes
+    # when include_granted_scopes=true).
     raw = token_data.get("scope") or token_data.get("scopes")
+    parsed: list[str] = []
     if isinstance(raw, str):
-        return [s for s in raw.split() if s]
-    if isinstance(raw, list):
-        return [str(s) for s in raw if s]
-    return []
+        parsed = [s for s in raw.split() if s]
+    elif isinstance(raw, list):
+        parsed = [str(s) for s in raw if s]
+    if parsed:
+        return sorted(set(parsed))
+
+    merged = set(existing_scopes or [])
+    if scopes:
+        merged.update(s for s in scopes if s)
+    return sorted(merged)
 
 
 async def save_oauth_connection(
@@ -46,7 +58,9 @@ async def save_oauth_connection(
     connection = result.scalar_one_or_none()
 
     existing_credentials: dict = {}
+    existing_scopes: list[str] = []
     if connection:
+        existing_scopes = list(connection.scopes or [])
         try:
             existing_credentials = json.loads(
                 decrypt_secret(connection.encrypted_credentials)
@@ -77,7 +91,7 @@ async def save_oauth_connection(
         if expires_in is not None
         else connection.expires_at if connection else None
     )
-    normalized_scopes = _normalize_scopes(scopes, token_data)
+    normalized_scopes = _normalize_scopes(scopes, token_data, existing_scopes)
 
     if connection is None:
         connection = OAuthConnection(

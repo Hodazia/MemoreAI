@@ -9,6 +9,7 @@ from telegram_bot.core.config import get_settings
 from telegram_bot.core.database import get_db
 from telegram_bot.core.security import decrypt_secret
 from telegram_bot.integrations.oauth.google import (
+    GOOGLE_SCOPES,
     build_google_authorization_url,
     exchange_google_code,
     get_google_account,
@@ -50,11 +51,14 @@ async def google_start(
             detail="Google OAuth is not configured (missing GOOGLE_CLIENT_ID/SECRET).",
         )
 
+    if service not in GOOGLE_SCOPES:
+        raise HTTPException(status_code=400, detail="Unsupported Google service.")
+
     state = await create_oauth_state(
         db,
         user_id=user_id,
         provider="google",
-        metadata={"service": service},
+        metadata={"service": service, "scopes": GOOGLE_SCOPES[service]},
     )
     url = build_google_authorization_url(state=state, service=service)
     return {"authorization_url": url}
@@ -62,10 +66,19 @@ async def google_start(
 
 @router.get("/google/callback")
 async def google_callback(
-    code: str,
-    state: str,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
     db: AsyncSession = Depends(get_db),
 ):
+    if error or not code or not state:
+        detail = error or "missing_code_or_state"
+        return HTMLResponse(
+            "<h2>Google authorization was not completed.</h2>"
+            f"<p>Error: {detail}</p>"
+            "<p>You can close this tab and retry /connect in Telegram.</p>",
+            status_code=400,
+        )
     try:
         oauth_state = await consume_oauth_state(
             db,
@@ -170,6 +183,10 @@ async def notion_callback(
             if isinstance(token_data.get("owner"), dict)
             else None,
             scopes=token_data.get("scope", "").split() if token_data.get("scope") else None,
+            provider_metadata={
+                "client_id": metadata.get("client_id"),
+                "token_endpoint": metadata.get("token_endpoint"),
+            },
         )
         return HTMLResponse(
             "<h2>Notion connected successfully.</h2>"

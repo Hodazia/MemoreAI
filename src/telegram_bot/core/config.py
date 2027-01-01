@@ -2,6 +2,7 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Always resolve .env relative to this package so startup works regardless of
@@ -46,13 +47,6 @@ class Settings(BaseSettings):
     pinecone_index_name: str = "telegram-ai-agent"
 
     embedding_model: str = "text-embedding-3-small"
-    oauth_encryption_key: str = ""
-
-    BACKEND_BASE_URL:str ="http://localhost:8000"
-
-    NOTION_MCP_URL:str ="https://mcp.notion.com/mcp"
-    GMAIL_MCP_URL:str ="https://gmailmcp.googleapis.com/mcp/v1self"
-    CALENDAR_MCP_URL:str ="https://calendarmcp.googleapis.com/mcp/v1self"
 
     # S3 configuration. Bucket name is non-secret; credentials come from
     # AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY or the default AWS chain
@@ -74,9 +68,11 @@ class Settings(BaseSettings):
     google_client_id: str | None = None
     google_client_secret: str | None = None
 
-    # MCP server endpoints (user-authenticated OAuth MCP connectors)
-    gmail_mcp_url: str = "https://gmail.mcp.claude.com/mcp"
-    calendar_mcp_url: str = "https://gcal.mcp.claude.com/mcp"
+    # MCP server endpoints (user-authenticated OAuth MCP connectors).
+    # /mcp/v1self is used for Google Workspace MCP because this agent does not
+    # support MCP form elicitation (https://gmail.mcp.claude.com is unreachable).
+    gmail_mcp_url: str = "https://gmailmcp.googleapis.com/mcp/v1self"
+    calendar_mcp_url: str = "https://calendarmcp.googleapis.com/mcp/v1self"
     notion_mcp_url: str = "https://mcp.notion.com/mcp"
 
     redis_url: str = "redis://localhost:6379/0"
@@ -101,6 +97,13 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
+
+    @field_validator("backend_base_url", "webhook_base_url", mode="before")
+    @classmethod
+    def _strip_trailing_slash(cls, value):
+        if isinstance(value, str):
+            return value.strip().rstrip("/")
+        return value
 
 
 @lru_cache

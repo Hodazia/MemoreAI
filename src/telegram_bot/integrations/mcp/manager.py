@@ -1,6 +1,9 @@
 import logging
 
-from telegram_bot.integrations.mcp.config import MCP_SERVERS
+from telegram_bot.integrations.mcp.config import (
+    MCP_SERVERS,
+    service_scopes_granted,
+)
 from telegram_bot.integrations.mcp.connections import get_connection
 
 logger = logging.getLogger(__name__)
@@ -9,11 +12,16 @@ logger = logging.getLogger(__name__)
 async def build_user_mcp_config(db, *, user_id: int) -> dict:
     """Build MCP server config for one authenticated user.
 
-    Only connected integrations with a usable access token are included.
+    Only connected integrations with a usable access token AND the required
+    OAuth scopes for that specific service are included (e.g. a Gmail-only
+    Google token must not expose Calendar MCP tools).
+
+    Also includes non-server metadata keys (`google_scopes`) describing the
+    user's Google connection scopes so callers can build accurate prompts.
     Failures are isolated per provider so one broken integration does not
     block the rest of the agent.
     """
-    server_config: dict = {"mcpServers": {}}
+    server_config: dict = {"mcpServers": {}, "google_scopes": None}
     connections: dict[str, dict | None] = {}
 
     for service, config in MCP_SERVERS.items():
@@ -32,8 +40,22 @@ async def build_user_mcp_config(db, *, user_id: int) -> dict:
                 connections[provider] = None
 
         connection = connections[provider]
+        if provider == "google":
+            server_config["google_scopes"] = (
+                list(connection.get("scopes") or []) if connection else None
+            )
+
         access_token = (connection or {}).get("access_token")
         if not access_token:
+            continue
+
+        scopes = (connection or {}).get("scopes") or []
+        if not service_scopes_granted(service, scopes):
+            logger.info(
+                "Skipping MCP server %s for user_id=%s: required OAuth scopes not granted",
+                service,
+                user_id,
+            )
             continue
 
         server_config["mcpServers"][service] = {

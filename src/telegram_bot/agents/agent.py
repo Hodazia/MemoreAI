@@ -3,6 +3,7 @@ from contextlib import AsyncExitStack
 import logging
 
 from langchain.agents import create_agent
+from langchain_core.tools import BaseTool, ToolException
 from langchain_openai import ChatOpenAI
 from langchain.mcp import MCPAdapter
 
@@ -75,6 +76,110 @@ def _last_user_text(messages) -> str | None:
     return None
 
 
+def _extract_block_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                parts.append(str(block.get("text", "")))
+            else:
+                parts.append(str(block))
+        return " ".join(p for p in parts if p)
+    return str(content or "")
+
+
+def _mcp_error_guidance(server_name: str, tool_name: str, detail: str) -> str:
+    detail_short = (detail or "Unknown MCP error").strip().replace("\n", " ")[:400]
+    base = f"MCP tool '{tool_name}' on '{server_name}' failed: {detail_short}"
+    if server_name in {"gmail", "calendar"}:
+        base += (
+            f"\nHow to respond to the user: This is a {server_name} access failure, "
+            "commonly caused by missing OAuth permission/scope for this action (for "
+            "example a read-only token calling a write tool) or insufficient "
+            "authorization. Do NOT tell the user to simply 'try again later' and do "
+            "NOT retry the same failing call in a loop. Explain clearly that the "
+            f"{server_name} action was denied or lacked permission, and ask them to "
+            f"run /connect {server_name} to grant/re-authorize access."
+        )
+    elif server_name == "notion":
+        base += (
+            "\nHow to respond to the user: Notion rejected or could not complete "
+            "this action. Explain the reason briefly (e.g. page not shared with "
+            "the integration, or missing permission). If it is an authorization "
+            "problem, ask the user to run /connect notion to reconnect. Never "
+            "claim the action succeeded."
+        )
+    return base
+
+
+def _return_error_text(error: ToolException) -> str:
+    return str(error)
+
+
+def _wrap_mcp_tool(tool: BaseTool, server_name: str) -> BaseTool:
+    """Preserve actionable failure info from MCPAdapter tools for the LLM."""
+    original_coroutine = tool.coroutine
+    if original_coroutine is None:
+        return tool
+
+    async def _wrapped_coroutine(**kwargs):
+        try:
+            result = await original_coroutine(**kwargs)
+        except ToolException as exc:
+            tool_content = getattr(exc, "tool_content", None)
+            detail = (
+                _extract_block_text(tool_content)
+                if tool_content
+                else str(exc)
+            )
+            logger.warning(
+                "MCP tool failed (server=%s, tool=%s): %s",
+                server_name,
+                tool.name,
+                detail[:400],
+            )
+            raise ToolException(
+                _mcp_error_guidance(server_name, tool.name, detail)
+            ) from exc
+        except Exception as exc:
+            detail = f"{type(exc).__name__}: {exc}"
+            logger.warning(
+                "MCP tool raised unexpected error (server=%s, tool=%s): %s",
+                server_name,
+                tool.name,
+                detail[:400],
+            )
+            raise ToolException(
+                _mcp_error_guidance(server_name, tool.name, detail)
+            ) from exc
+
+        content = result[0] if isinstance(result, tuple) and result else result
+        if (
+            isinstance(content, str)
+            and "MCP tool" in content
+            and " failed with " in content
+        ):
+            logger.warning(
+                "MCP tool returned failure text (server=%s, tool=%s): %s",
+                server_name,
+                tool.name,
+                content[:400],
+            )
+            raise ToolException(
+                _mcp_error_guidance(server_name, tool.name, content)
+            )
+        return result
+
+    return tool.model_copy(
+        update={
+            "coroutine": _wrapped_coroutine,
+            "handle_tool_error": _return_error_text,
+        }
+    )
+
+
 async def load_user_mcp_tools(
     mcp_config: dict,
 ):
@@ -117,7 +222,10 @@ async def load_user_mcp_tools(
                 )
 
                 # Discover tools from this MCP server.
-                tools = await adapter.list_tools()
+                tools = [
+                    _wrap_mcp_tool(tool, server_name)
+                    for tool in await adapter.list_tools()
+                ]
 
                 all_mcp_tools.extend(tools)
 
@@ -292,26 +400,53 @@ async def ask_agent(
         )
 
         # --------------------------------------------------
-        # 6. ADD MCP AVAILABILITY CONTEXT
+        # 6. ADD MCP AVAILABILITY / ROUTING CONTEXT
         # --------------------------------------------------
 
-        if failed_integrations:
+        mcp_servers_cfg = mcp_config.get("mcpServers") or {}
+        google_scopes = mcp_config.get("google_scopes")
+        failed_set = set(failed_integrations)
 
-            failed_context = (
-                "\n\nMCP INTEGRATION AVAILABILITY\n"
-                f"The following integrations are temporarily "
-                f"unavailable: {', '.join(failed_integrations)}.\n"
-                "Do not claim to have accessed their data or "
-                "performed actions through them.\n"
+        def _service_status_line(service: str, label: str) -> str:
+            if service in mcp_servers_cfg and service not in failed_set:
+                return f"{label}: connected and tools available."
+            if service in failed_set:
+                return (
+                    f"{label}: authorized, but its MCP server is temporarily "
+                    "unreachable. Tell the user this integration is temporarily "
+                    "unavailable right now."
+                )
+            if service in ("gmail", "calendar") and google_scopes is not None:
+                return (
+                    f"{label}: NOT authorized yet — the user's Google account is "
+                    f"connected, but {label} OAuth permission was not granted. "
+                    f"Tell the user to run /connect {service} and approve {label} "
+                    "access, then ask their question again. Do NOT say this is a "
+                    "temporary server error."
+                )
+            return (
+                f"{label}: not connected. Tell the user to run /connect {service}."
             )
 
-        else:
-            failed_context = ""
+        integration_context = (
+            "\n\nINTEGRATION STATUS (for this authenticated user only)\n"
+            + "\n".join(
+                [
+                    _service_status_line("gmail", "Gmail"),
+                    _service_status_line("calendar", "Google Calendar"),
+                    _service_status_line("notion", "Notion"),
+                ]
+            )
+            + "\nChoose tools matching the user's intent: Gmail tools for emails, "
+            "Google Calendar tools for meetings/schedule, Notion tools for Notion "
+            "pages/databases. Never claim to have accessed an integration or "
+            "performed an action unless its tool returned a successful result.\n"
+        )
 
         final_system_prompt = (
             SYSTEM_PROMPT
             + memory_context
-            + failed_context
+            + integration_context
             + """
 
 MCP SECURITY RULES:

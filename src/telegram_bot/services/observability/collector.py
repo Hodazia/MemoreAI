@@ -262,6 +262,14 @@ class ObservabilityCollector(AsyncCallbackHandler):
         run_id: Any,
         **kwargs: Any,
     ) -> None:
+        # Tools that handle their own errors (e.g. MCPAdapter via
+        # handle_tool_error, or ToolNode catching ToolException) emit an error
+        # ToolMessage instead of raising, so detect it here.
+        if getattr(output, "status", None) == "error":
+            content = getattr(output, "content", None)
+            text = content if isinstance(content, str) else str(content)
+            self._finish_event(run_id, "failed", RuntimeError(text))
+            return
         self._finish_event(run_id, "success")
 
     async def on_tool_error(

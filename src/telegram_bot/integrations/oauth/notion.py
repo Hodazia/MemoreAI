@@ -12,6 +12,11 @@ from telegram_bot.core.config import get_settings
 settings = get_settings()
 
 NOTION_MCP_URL = "https://mcp.notion.com/mcp"
+NOTION_REDIRECT_PATH = "/integrations/oauth/notion/callback"
+
+
+def notion_redirect_uri() -> str:
+    return f"{get_settings().backend_base_url.rstrip('/')}{NOTION_REDIRECT_PATH}"
 
 
 def b64url(data: bytes) -> str:
@@ -81,10 +86,7 @@ async def register_notion_client(
             "Notion does not expose dynamic client registration."
         )
 
-    redirect_uri = (
-        f"{settings.backend_base_url}"
-        "/integrations/oauth/notion/callback"
-    )
+    redirect_uri = notion_redirect_uri()
 
     payload = {
         "client_name": "Telegram AI Assistant",
@@ -121,10 +123,7 @@ def build_notion_authorization_url(
     authorization_endpoint: str,
 ):
 
-    redirect_uri = (
-        f"{settings.backend_base_url}"
-        "/integrations/oauth/notion/callback"
-    )
+    redirect_uri = notion_redirect_uri()
 
     params = {
         "response_type": "code",
@@ -152,10 +151,7 @@ async def exchange_notion_code(
     token_endpoint: str,
 ):
 
-    redirect_uri = (
-        f"{settings.backend_base_url}"
-        "/integrations/oauth/notion/callback"
-    )
+    redirect_uri = notion_redirect_uri()
 
     data = {
         "grant_type": "authorization_code",
