@@ -1,7 +1,6 @@
 
 import httpx
 
-from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 from telegram_bot.core.config import get_settings

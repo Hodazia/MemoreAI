@@ -20,27 +20,21 @@ async def create_oauth_state(
     user_id: int,
     provider: str,
     pkce_verifier: str | None = None,
+    metadata: dict | None = None,
 ):
-
     raw_state = secrets.token_urlsafe(32)
-
     record = OAuthState(
         user_id=user_id,
         provider=provider,
         state_hash=hash_state(raw_state),
         encrypted_pkce_verifier=(
-            encrypt_secret(pkce_verifier)
-            if pkce_verifier
-            else None
+            encrypt_secret(pkce_verifier) if pkce_verifier else None
         ),
-        expires_at=datetime.now(timezone.utc)
-        + timedelta(minutes=10),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+        state_metadata=metadata,
     )
-
     db.add(record)
-
     await db.commit()
-
     return raw_state
 
 

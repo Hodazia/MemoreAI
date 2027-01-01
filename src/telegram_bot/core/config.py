@@ -62,6 +62,23 @@ class Settings(BaseSettings):
     aws_access_key_id: str | None = None
     aws_secret_access_key: str | None = None
 
+    # Public base URL of this backend, used to build OAuth callback URLs.
+    # Example: https://your-domain.example.com (no trailing path required)
+    backend_base_url: str = "http://localhost:8000"
+
+    # Fernet key for encrypting OAuth credentials at rest.
+    # Generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    oauth_encryption_key: str = ""
+
+    # Google OAuth (Gmail/Calendar)
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+
+    # MCP server endpoints (user-authenticated OAuth MCP connectors)
+    gmail_mcp_url: str = "https://gmail.mcp.claude.com/mcp"
+    calendar_mcp_url: str = "https://gcal.mcp.claude.com/mcp"
+    notion_mcp_url: str = "https://mcp.notion.com/mcp"
+
     redis_url: str = "redis://localhost:6379/0"
 
     # smtp_host: str = "smtp.gmail.com"

@@ -8,7 +8,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from telegram_bot.core.database import Base
 
@@ -88,4 +88,9 @@ class OAuthConnection(Base):
         default=utcnow,
         onupdate=utcnow,
         nullable=False,
+    )
+
+    user = relationship(
+        "User",
+        back_populates="oauth_connections",
     )

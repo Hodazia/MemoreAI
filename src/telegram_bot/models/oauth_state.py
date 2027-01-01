@@ -63,7 +63,9 @@ class OAuthState(Base):
         nullable=False,
     )
 
-    metadata: Mapped[dict | None] = mapped_column(
-    JSON,
-    nullable=True,
+    # "metadata" is reserved by SQLAlchemy Declarative.
+    state_metadata: Mapped[dict | None] = mapped_column(
+        "metadata",
+        JSON,
+        nullable=True,
     )
