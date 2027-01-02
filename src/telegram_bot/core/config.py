@@ -92,10 +92,13 @@ class Settings(BaseSettings):
     tavily_research_model: str = "pro"
 
 
-    # AgentCore - optional during Stage 1
+    # AgentCore - optional; when agentcore_runtime_arn or agentcore_local_url is
+    # non-empty, chat handlers invoke the remote agent instead of in-process ask_agent.
     agentcore_runtime_arn: str = ""
-    agentcore_enabled: bool = False # let the fast api service start even if the agent is not deployed first,
-    aws_region: str = "ap-south-1"
+    agentcore_local_url: str = ""
+    agentcore_region: str = ""
+    agentcore_invoke_timeout: int = 240
+    agentcore_enabled: bool = False
 
     # Internal API authentication
     agent_internal_jwt_secret: str = ""

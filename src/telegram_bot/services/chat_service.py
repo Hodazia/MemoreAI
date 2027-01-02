@@ -6,6 +6,10 @@ from telegram_bot.core.database import AsyncSessionLocal
 from telegram_bot.models.conversation import Conversation
 from telegram_bot.models.message import Message
 from telegram_bot.agents.agent import ask_agent
+from telegram_bot.services.agent_runtime_client import (
+    invoke_remote_agent,
+    is_remote_agent_configured,
+)
 
 
 async def process_user_message(
@@ -76,10 +80,19 @@ async def process_user_message(
     # 3. Invoke the actual AI agent
     # -------------------------------------------
 
-    response = await ask_agent(
-        messages=messages,
-        user_id=user_id,
-    )
+    if is_remote_agent_configured():
+        response = await invoke_remote_agent(
+            messages=messages,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            chat_id=None,
+        )
+    else:
+        response = await ask_agent(
+            messages=messages,
+            user_id=user_id,
+            conversation_id=conversation_id,
+        )
 
     # -------------------------------------------
     # 4. Persist assistant response

@@ -38,6 +38,7 @@ def create_agent_internal_token(
             "agent:knowledge:search",
             "agent:approval:create",
             "agent:integration:read",
+            "agent:mcp:read",
         ],
     }
 

@@ -204,3 +204,14 @@ async def telegram_webhook(request: Request):
 
     await telegram_application.update_queue.put(update)
     return {"status": "ok"}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "telegram_bot.main:app",
+        host="0.0.0.0",
+        port=settings.port,
+        reload=False,
+    )

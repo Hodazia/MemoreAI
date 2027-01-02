@@ -1,0 +1,17 @@
+.git
+.gitignore
+.venv
+venv
+__pycache__
+**/__pycache__
+*.py[cod]
+.env
+**/.env
+**/.env.*
+uploads
+*.sqlite3
+celerybeat-schedule.db
+.pytest_cache
+.ruff_cache
+.uv-cache
+deployment/**/runtime_output*.json

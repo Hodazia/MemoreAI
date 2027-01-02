@@ -5,6 +5,10 @@ from telegram.ext import ContextTypes, ConversationHandler
 
 from telegram_bot.agents.agent import ask_agent
 from telegram_bot.core.database import AsyncSessionLocal
+from telegram_bot.services.agent_runtime_client import (
+    invoke_remote_agent,
+    is_remote_agent_configured,
+)
 from telegram_bot.services.auth_service import (
     authenticate_user,
     create_telegram_session,
@@ -35,7 +39,7 @@ LOGIN_PASSWORD = 4
 
 TELEGRAM_MAX_MESSAGE = 4000
 
-
+# sending a long text back to the user
 async def send_long_text(
     message: Message,
     text: str,
@@ -179,7 +183,7 @@ async def register_start(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-    context.user_data.pop("register_username", None)
+    context.user_data.pop("register_username", None) # delete the previous username if it is in context
     await update.effective_message.reply_text(
         "Let's create your account.\n\n"
         "Please enter a username (3–50 characters), or /cancel to stop:"
@@ -409,13 +413,21 @@ async def message_handler(
         pass
 
     try:
-        response = await ask_agent(
-            messages=langchain_messages,
-            user_id=user_id,
-            conversation_id=conversation_id,
-            bot=context.bot,
-            chat_id=message.chat.id if message.chat else None,
-        )
+        if is_remote_agent_configured():
+            response = await invoke_remote_agent(
+                messages=langchain_messages,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                chat_id=message.chat.id if message.chat else None,
+            )
+        else:
+            response = await ask_agent(
+                messages=langchain_messages,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                bot=context.bot,
+                chat_id=message.chat.id if message.chat else None,
+            )
     except Exception:
         logger.exception("Agent invocation failed for user_id=%s", user_id)
         await message.reply_text(
