@@ -98,20 +98,27 @@ def _format_search_results(response: dict) -> str:
 
 
 
-def build_agent_tools(user_id: int):
-    '''
-    build the tools available to the current authenticated user.
+def build_agent_tools(user_id: int, conversation_id: int | None = None):
+    """
+    Build tools available to the current authenticated user.
 
-    user-specific:
-        - search_my_documents
-
-    shared
-        - search_web
-    Every document search is scoped to the authenticated user.
-    Web search is shared because it searches public internet data.
-    
-    '''
+    Includes internal FastAPI agent tools (knowledge/memory/integrations)
+    and shared web research tools.
+    """
     tools = []
+
+    # Internal API-backed tools (FastAPI is source of truth for identity-scoped data).
+    try:
+        from telegram_bot.agents.internal_api_tools import build_internal_api_tools
+
+        tools.extend(
+            build_internal_api_tools(
+                user_id=user_id,
+                conversation_id=conversation_id,
+            )
+        )
+    except Exception:
+        logger.exception("Failed to build internal API tools; falling back to local tools.")
 
     @tool
     async def search_my_documents(query: str) -> str:

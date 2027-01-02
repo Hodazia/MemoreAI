@@ -442,6 +442,7 @@ async def ask_agent(
 
         user_tools = build_agent_tools(
             user_id=user_id,
+            conversation_id=conversation_id,
         )
 
         logger.info(

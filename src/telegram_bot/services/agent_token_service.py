@@ -34,6 +34,7 @@ def create_agent_internal_token(
 
         "scope": [
             "agent:memory:read",
+            "agent:memory:write",
             "agent:knowledge:search",
             "agent:approval:create",
             "agent:integration:read",
