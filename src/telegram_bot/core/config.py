@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     calendar_mcp_url: str = "https://calendarmcp.googleapis.com/mcp/v1"
     notion_mcp_url: str = "https://mcp.notion.com/mcp"
 
-    redis_url: str = "redis://localhost:6379/0"
+    redis_url: str = "redis://localhost:6379/0" # we have not used redis so we can remove it 
 
     # smtp_host: str = "smtp.gmail.com"
     # smtp_port: int = 587
@@ -90,6 +90,17 @@ class Settings(BaseSettings):
     tavily_api_key: str | None = None
     tavily_max_results: int = 8
     tavily_research_model: str = "pro"
+
+
+    # AgentCore - optional during Stage 1
+    agentcore_runtime_arn: str = ""
+    agentcore_enabled: bool = False # let the fast api service start even if the agent is not deployed first,
+    aws_region: str = "ap-south-1"
+
+    # Internal API authentication
+    agent_internal_jwt_secret: str = ""
+    agent_internal_jwt_issuer: str = "telegram-api"
+    agent_internal_jwt_audience: str = "telegram-agent-api"
 
     model_config = SettingsConfigDict(
         env_file=str(_ENV_FILE),

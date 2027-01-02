@@ -19,6 +19,7 @@ from telegram_bot.api.v1.conversations import router as conversations_router
 from telegram_bot.api.v1.integrations import router as integrations_router
 from telegram_bot.api.v1.observability import router as observability_router
 from telegram_bot.integrations.oauth.router import router as oauth_router
+from telegram_bot.api.internal.agent import router as internal_agent_router
 import telegram_bot.models  # noqa: F401 - ensure all ORM models are registered
 
 
@@ -143,6 +144,7 @@ app.include_router(integrations_router)
 app.include_router(documents_router)
 app.include_router(observability_router)
 app.include_router(oauth_router)
+app.include_router(internal_agent_router)
 
 
 @app.get("/health")
